@@ -22,35 +22,49 @@ var ignoredBlockEvents = map[string]bool{
 	"modes_changed":     true,
 }
 
+type eventEnvelope struct {
+	Type    string              `json:"type"`
+	Event   string              `json:"event"`
+	Payload sessionEventPayload `json:"payload"`
+}
+
+type sessionEventPayload struct {
+	Event innerEvent `json:"event"`
+}
+
+type innerEvent struct {
+	Type    string            `json:"type"`
+	Payload blockEventPayload `json:"payload"`
+}
+
+type blockEventPayload struct {
+	Name string `json:"name"`
+}
+
 // ShouldRefresh reports whether a rex events JSON line should trigger a data refresh.
 func ShouldRefresh(line []byte) bool {
 	if len(line) == 0 {
 		return false
 	}
-	var obj map[string]any
+	var obj eventEnvelope
 	if err := json.Unmarshal(line, &obj); err != nil {
 		return false
 	}
-	rawType, _ := obj["type"].(string)
+	rawType := obj.Type
 	if rawType == "" {
-		rawType, _ = obj["event"].(string)
+		rawType = obj.Event
 	}
 	eventType := strings.ToLower(rawType)
 	if eventType == "" || strings.HasPrefix(eventType, "client_") {
 		return false
 	}
 	if eventType == "session_event" {
-		payload, _ := obj["payload"].(map[string]any)
-		inner, _ := payload["event"].(map[string]any)
-		innerType, _ := inner["type"].(string)
-		innerLower := strings.ToLower(innerType)
+		innerLower := strings.ToLower(obj.Payload.Event.Type)
 		if innerLower == "" || strings.HasPrefix(innerLower, "client_") {
 			return false
 		}
 		if innerLower == "block_event" {
-			ep, _ := inner["payload"].(map[string]any)
-			name, _ := ep["name"].(string)
-			if ignoredBlockEvents[strings.ToLower(name)] {
+			if ignoredBlockEvents[strings.ToLower(obj.Payload.Event.Payload.Name)] {
 				return false
 			}
 		}
@@ -78,17 +92,14 @@ func WatchEvents(ctx context.Context, cli rex.CLI) <-chan struct{} {
 			// The stream (re)connected: data may be stale.
 			signal(out)
 
-			lines := make(chan []byte, 64)
+			refreshEvents := make(chan struct{}, 1)
 			go func() {
-				defer close(lines)
+				defer close(refreshEvents)
 				scanner := bufio.NewScanner(stdout)
-				scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+				scanner.Buffer(make([]byte, 16*1024), 4*1024*1024)
 				for scanner.Scan() {
-					line := append([]byte(nil), scanner.Bytes()...)
-					select {
-					case lines <- line:
-					case <-ctx.Done():
-						return
+					if ShouldRefresh(scanner.Bytes()) {
+						signal(refreshEvents)
 					}
 				}
 			}()
@@ -102,12 +113,9 @@ func WatchEvents(ctx context.Context, cli rex.CLI) <-chan struct{} {
 				case <-ctx.Done():
 					_ = cmd.Process.Kill()
 					break loop
-				case line, ok := <-lines:
+				case _, ok := <-refreshEvents:
 					if !ok {
 						break loop
-					}
-					if !ShouldRefresh(line) {
-						continue
 					}
 					pending = true
 					if timer == nil {

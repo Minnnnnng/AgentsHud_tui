@@ -121,11 +121,12 @@ func (e *Engine) resolveMacAppClient(ctx context.Context, server string, timeout
 			macApps = append(macApps, c)
 		}
 	}
+	localName := e.localComputerName()
 	candidates := macApps
 	if remote {
 		candidates = nil
 		for _, c := range macApps {
-			if e.LocalName != "" && c.Info.Label == e.LocalName {
+			if localName != "" && c.Info.Label == localName {
 				candidates = append(candidates, c)
 				continue
 			}
@@ -134,9 +135,9 @@ func (e *Engine) resolveMacAppClient(ctx context.Context, server string, timeout
 			}
 		}
 	}
-	if e.LocalName != "" {
+	if localName != "" {
 		for _, c := range candidates {
-			if c.ConnectionState == "connected" && c.Info.Name == "Rex" && c.Info.Label == e.LocalName {
+			if c.ConnectionState == "connected" && c.Info.Name == "Rex" && c.Info.Label == localName {
 				return c.ID
 			}
 		}

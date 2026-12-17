@@ -10,8 +10,28 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
+
+var bufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+func getBuffer() *bytes.Buffer {
+	buf := bufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putBuffer(buf *bytes.Buffer) {
+	if buf.Cap() <= 1<<20 {
+		buf.Reset()
+		bufPool.Put(buf)
+	}
+}
 
 // CLI runs the rex command line binary.
 type CLI struct {
@@ -85,19 +105,26 @@ func (c CLI) RunFor(ctx context.Context, server string, timeout time.Duration, a
 
 	cmd := exec.CommandContext(ctx, c.Bin, full...)
 	cmd.WaitDelay = 500 * time.Millisecond
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := getBuffer()
+	stderr := getBuffer()
+	defer putBuffer(stdout)
+	defer putBuffer(stderr)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err := cmd.Run()
 	errText := strings.TrimSpace(stderr.String())
+	var outCopy []byte
+	if stdout.Len() > 0 {
+		outCopy = append([]byte(nil), stdout.Bytes()...)
+	}
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, errText, fmt.Errorf("timed out")
 		}
 		if errText != "" {
-			return stdout.Bytes(), errText, fmt.Errorf("%s", errText)
+			return outCopy, errText, fmt.Errorf("%s", errText)
 		}
-		return stdout.Bytes(), errText, err
+		return outCopy, errText, err
 	}
-	return stdout.Bytes(), errText, nil
+	return outCopy, errText, nil
 }

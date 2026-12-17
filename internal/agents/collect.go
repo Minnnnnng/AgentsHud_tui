@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/minnnnnng/rex-agents-tui/internal/rex"
@@ -23,6 +24,7 @@ type Engine struct {
 	LocalLabel     string
 	NoRemote       bool
 	AgentWhitelist map[string]string
+	localNameOnce  sync.Once
 }
 
 func NewEngine(cli rex.CLI, noRemote bool, agentWhitelist map[string]string) *Engine {
@@ -31,11 +33,19 @@ func NewEngine(cli rex.CLI, noRemote bool, agentWhitelist map[string]string) *En
 	}
 	return &Engine{
 		CLI:            cli,
-		LocalName:      localComputerName(),
 		LocalLabel:     localHostLabel(),
 		NoRemote:       noRemote,
 		AgentWhitelist: agentWhitelist,
 	}
+}
+
+func (e *Engine) localComputerName() string {
+	e.localNameOnce.Do(func() {
+		if e.LocalName == "" {
+			e.LocalName = readLocalComputerName()
+		}
+	})
+	return e.LocalName
 }
 
 func localHostLabel() string {
@@ -52,8 +62,12 @@ func localHostLabel() string {
 	return name
 }
 
-func localComputerName() string {
-	out, err := exec.Command("scutil", "--get", "ComputerName").Output()
+func readLocalComputerName() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "scutil", "--get", "ComputerName")
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.Output()
 	if err == nil {
 		if name := strings.TrimSpace(string(out)); name != "" {
 			return name

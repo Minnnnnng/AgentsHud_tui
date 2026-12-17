@@ -2,12 +2,17 @@ package agents
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
-	"regexp"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
 )
 
 // flexList decodes JSON arrays, plus the "{}" that Rex's Lua serializer emits for
@@ -16,7 +21,7 @@ type flexList[T any] []T
 
 func (l *flexList[T]) UnmarshalJSON(b []byte) error {
 	t := bytes.TrimSpace(b)
-	if len(t) == 0 || bytes.Equal(t, []byte("null")) || bytes.Equal(t, []byte("{}")) {
+	if len(t) == 0 || string(t) == "null" || string(t) == "{}" {
 		*l = nil
 		return nil
 	}
@@ -404,14 +409,28 @@ func sanitizeInline(text string) string {
 	return collapsed
 }
 
-var leadingSpinner = regexp.MustCompile(`^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+`)
+func trimLeadingSpinner(text string) string {
+	r, size := utf8.DecodeRuneInString(text)
+	if size == 0 {
+		return text
+	}
+	switch r {
+	case '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏':
+		rest := text[size:]
+		trimmed := strings.TrimLeft(rest, " \t\n\r")
+		if len(trimmed) < len(rest) {
+			return trimmed
+		}
+	}
+	return text
+}
 
 func taskTitle(raw, agentName, project string) string {
 	text := strings.TrimSpace(raw)
 	if text == "" {
 		return ""
 	}
-	text = leadingSpinner.ReplaceAllString(text, "")
+	text = trimLeadingSpinner(text)
 	if agentName == "codex" {
 		return sanitizeInline(text)
 	}
@@ -479,21 +498,110 @@ type gitRepoStatus struct {
 	changes int
 }
 
+type gitStatusCacheEntry struct {
+	status    gitRepoStatus
+	checkedAt time.Time
+	headMtime time.Time
+	headPath  string
+}
+
+const gitStatusTTL = 3 * time.Second
+
+var (
+	gitStatusMu    sync.Mutex
+	gitStatusCache = map[string]gitStatusCacheEntry{}
+)
+
 func readGitStatus(cwd string) gitRepoStatus {
 	if cwd == "" {
 		return gitRepoStatus{}
 	}
-	branchOut, err := exec.Command("git", "-C", cwd, "symbolic-ref", "--short", "HEAD").Output()
-	if err != nil {
-		return gitRepoStatus{}
+	now := time.Now()
+	gitStatusMu.Lock()
+	cached, hasCached := gitStatusCache[cwd]
+	gitStatusMu.Unlock()
+
+	if hasCached && now.Sub(cached.checkedAt) < gitStatusTTL {
+		if cached.headPath == "" {
+			return cached.status
+		}
+		if info, err := os.Stat(cached.headPath); err == nil && info.ModTime().Equal(cached.headMtime) {
+			return cached.status
+		}
 	}
-	statusOut, err := exec.Command("git", "-C", cwd, "status", "--porcelain").Output()
-	if err != nil {
-		return gitRepoStatus{branch: strings.TrimSpace(string(branchOut))}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	branch := ""
+	headMtime := time.Time{}
+	headPath := cached.headPath
+	if hasCached && headPath != "" {
+		if info, err := os.Stat(headPath); err == nil && info.ModTime().Equal(cached.headMtime) {
+			branch = cached.status.branch
+			headMtime = cached.headMtime
+		}
 	}
-	return gitRepoStatus{
-		branch:  strings.TrimSpace(string(branchOut)),
-		changes: countPorcelainLines(string(statusOut)),
+
+	if branch == "" {
+		cmd := exec.CommandContext(ctx, "git", "-C", cwd, "symbolic-ref", "--short", "HEAD")
+		cmd.WaitDelay = 500 * time.Millisecond
+		branchOut, err := cmd.Output()
+		if err != nil {
+			gitStatusMu.Lock()
+			if len(gitStatusCache) > 128 {
+				clear(gitStatusCache)
+			}
+			gitStatusCache[cwd] = gitStatusCacheEntry{checkedAt: now}
+			gitStatusMu.Unlock()
+			return gitRepoStatus{}
+		}
+		branch = strings.TrimSpace(string(branchOut))
+		if headPath == "" {
+			headPath = findGitHead(cwd)
+		}
+		if headPath != "" {
+			if info, err := os.Stat(headPath); err == nil {
+				headMtime = info.ModTime()
+			}
+		}
+	}
+
+	statusCmd := exec.CommandContext(ctx, "git", "-C", cwd, "status", "--porcelain")
+	statusCmd.WaitDelay = 500 * time.Millisecond
+	statusOut, err := statusCmd.Output()
+	changes := 0
+	if err == nil {
+		changes = countPorcelainLines(string(statusOut))
+	}
+	res := gitRepoStatus{branch: branch, changes: changes}
+
+	gitStatusMu.Lock()
+	if len(gitStatusCache) > 128 {
+		clear(gitStatusCache)
+	}
+	gitStatusCache[cwd] = gitStatusCacheEntry{
+		status:    res,
+		checkedAt: now,
+		headMtime: headMtime,
+		headPath:  headPath,
+	}
+	gitStatusMu.Unlock()
+	return res
+}
+
+func findGitHead(cwd string) string {
+	dir := cwd
+	for {
+		candidate := filepath.Join(dir, ".git", "HEAD")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
 	}
 }
 
