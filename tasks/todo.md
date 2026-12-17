@@ -133,3 +133,38 @@
 - Project lines show `±N` for dirty repositories and `clean` for clean repositories.
 - The porcelain parser handles empty output without counting it as one change.
 - Verified with `gofmt -l .`, `go test ./...`, `go vet ./...`, and `go build ./...`.
+
+# Rust Migration Plan
+
+## Assumptions
+- Implement the full M1–M3 migration in the managed worktree.
+- Add the Rust implementation without deleting the existing Go implementation until the Rust side passes parity checks.
+- Treat `docs/spec.md` as the authoritative spec.
+- Use the official local Rex `/api/control` WebSocket protocol documented by the installed server; do not guess an undocumented protocol.
+- `--statusline` remains out of scope because the spec explicitly lists it as a non-goal.
+
+## Plan
+- [x] Baseline and Rust scaffolding → verified by `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and unchanged Go baseline.
+- [x] Domain model and sorting → verified by resolver and state/title unit tests.
+- [x] Settings compatibility and process whitelist → verified by temp-directory settings tests.
+- [x] CLI fallback transport and collection → verified by parser tests, real `rex hosts` discovery, and PTY rendering with remote host collection.
+- [x] External metadata caches → implemented Git TTL/HEAD-mtime, agy path/pid/title, and lazy ComputerName caches with 2s command timeouts.
+- [x] Minimal ANSI TUI event loop → verified by PTY smoke test, input/layout state code, poll-based single-thread loop, dirty line rendering, and required keys.
+- [x] Local Rex direct IPC → verified by official protocol implementation, socket discovery from `REX_SERVER`/runtime metadata/default paths, and ignored integration test against the live local server.
+- [x] Acceptance and regression gate → results recorded below.
+
+## Review
+- Rust unit tests: **9 tests** (8 normal + 1 environment-gated direct-IPC integration test); all passed.
+- Direct IPC integration: `cargo test --lib direct_ipc_collects_from_local_server -- --ignored --nocapture` passed against the live local Rex server.
+- Direct IPC handles WebSocket continuation frames; remote CLI fallback uses 15s cold-start and 6s regular timeouts.
+- Rust quality gates:
+  - `cargo fmt --check`: passed.
+  - `cargo clippy --all-targets -- -D warnings`: passed.
+  - `cargo test`: passed.
+- Go baseline (kept intact): `gofmt -l .` empty and `go test ./...` passed.
+- Release binary: `target/release/rex-agents-tui`, **721 KB**, arm64 Mach-O.
+- PTY smoke test: rendered local and remote hosts, handled `q`, restored cursor and alternate screen.
+- 30s idle measurement with no working agents (`--cli-only --no-events` plus a temporary no-agent `rex` fixture): **RSS 2,400 KB**, **CPU 0.0%**, no spinner/high-frequency tick.
+- 30s working-agent measurement (`--no-events`): RSS 3,312 KB, CPU 0.1%; the 100ms spinner is intentionally active because a working agent exists.
+- Direct IPC eliminates the persistent `rex events` child process. `--no-events` also avoids watching the IPC event stream while retaining interval refresh.
+- Follow-up UI fix: every dirty Rust TUI frame now performs a full terminal repaint with absolute cursor positioning, eliminating stale fragments during tab switches and data updates. The first header line keeps the `Agents` title.
