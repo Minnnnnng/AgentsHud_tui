@@ -206,7 +206,7 @@ func (m Model) render() string {
 
 func itemHeight(it item) int {
 	if it.kind == kindHostDivider {
-		return 3
+		return 2
 	}
 	if it.kind == kindAgent {
 		if it.note {
@@ -363,7 +363,7 @@ func (m Model) renderItem(it item, selected bool, width int) []string {
 		return []string{line}
 
 	case kindHostDivider:
-		return []string{"", m.styles.muted.Render(strings.Repeat("─", width)), ""}
+		return []string{m.styles.muted.Render(strings.Repeat("╌", width)), ""}
 
 	case kindInfo:
 		style := m.styles.title
@@ -379,7 +379,7 @@ func (m Model) renderItem(it item, selected bool, width int) []string {
 		return []string{" " + m.styles.muted.Render(it.text)}
 
 	case kindProject:
-		line := " " + m.styles.project.Render(withIcon(m.icons.folder, it.text))
+		line := " " + m.styles.folder.Render(m.icons.folder) + " " + m.styles.project.Render(it.text)
 		if it.detail != "" {
 			line += " " + m.styles.muted.Render(withIcon(m.icons.branch, it.detail))
 			if it.changes > 0 {
@@ -401,7 +401,12 @@ func (m Model) renderItem(it item, selected bool, width int) []string {
 		if innerWidth < 10 {
 			innerWidth = 10
 		}
-		left := m.styles.agentTitle.Render(withIcon(m.icons.agent(a.Agent), title))
+		maxTitleWidth := innerWidth / 2
+		if maxTitleWidth < 1 {
+			maxTitleWidth = 1
+		}
+		titleText := truncateLine(withIcon(m.icons.agent(a.Agent), title), maxTitleWidth)
+		left := m.styles.agentTitle.Render(titleText)
 		if a.IsCurrent {
 			left += m.styles.here.Render("  " + withIcon(m.icons.mapMarker, "here"))
 		}
@@ -432,7 +437,7 @@ func (m Model) renderItem(it item, selected bool, width int) []string {
 }
 
 func (m Model) headerLines(width int) []string {
-	lines := []string{m.styles.title.Render(withIcon(m.icons.robot, "Agents")) + "  " + m.counters()}
+	lines := []string{twoColumnStyled(" "+m.styles.title.Render(withIcon(m.icons.robot, "Agents")), m.counters(), width)}
 	if len(m.hosts) > 1 || m.anyHostNotOnline() {
 		lines = append(lines, m.tabsLine())
 	}
@@ -608,13 +613,13 @@ func truncateLine(s string, width int) string {
 
 func twoColumnStyled(left, right string, width int) string {
 	lw, rw := ansi.StringWidth(left), ansi.StringWidth(right)
-	maxLeft := width - rw - 1
-	if maxLeft < 1 {
-		maxLeft = 1
+	maxRight := width - lw - 1
+	if maxRight < 1 {
+		maxRight = 1
 	}
-	if lw > maxLeft {
-		left = ansi.Truncate(left, maxLeft, "…")
-		lw = ansi.StringWidth(left)
+	if rw > maxRight {
+		right = ansi.Truncate(right, maxRight, "…")
+		rw = ansi.StringWidth(right)
 	}
 	gap := width - lw - rw
 	if gap < 1 {

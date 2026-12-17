@@ -186,18 +186,49 @@ func TestSelectionFollowsGroupedDisplayOrder(t *testing.T) {
 	}
 }
 
-func TestHostsAreSeparatedByHorizontalLine(t *testing.T) {
+func TestHostsAreSeparatedByDashedLine(t *testing.T) {
 	m := testModel()
 	out := stripANSI(m.View().Content)
 
 	separators := 0
 	for _, line := range strings.Split(out, "\n") {
-		if strings.Trim(line, "─") == "" && strings.Count(line, "─") > 10 {
+		if strings.Trim(line, "╌") == "" && strings.Count(line, "╌") > 10 {
 			separators++
 		}
 	}
 	if separators != 1 {
-		t.Errorf("host separators = %d, want 1 between laptop and build-box:\n%s", separators, out)
+		t.Errorf("host separators = %d, want 1 dashed line between laptop and build-box:\n%s", separators, out)
+	}
+}
+
+func TestHeaderAlignsWithHostNameAndRightAlignsStatus(t *testing.T) {
+	m := testModel().WithIcons(false)
+	out := stripANSI(m.View().Content)
+	lines := strings.Split(out, "\n")
+
+	header := lines[0]
+	if idx := strings.IndexFunc(header, func(r rune) bool { return r != ' ' }); idx != 1 {
+		t.Errorf("Agents starts at column %d, want 1:\n%q", idx, header)
+	}
+	if got := ansi.StringWidth(header); got != m.width {
+		t.Errorf("header width = %d, want %d with counters at the right edge:\n%q", got, m.width, header)
+	}
+	if !strings.HasSuffix(header, "1") {
+		t.Errorf("header should end with a status counter:\n%q", header)
+	}
+
+	var host string
+	for _, line := range lines[1:] {
+		if strings.HasPrefix(line, " laptop") {
+			host = line
+			break
+		}
+	}
+	if host == "" {
+		t.Fatalf("host name line missing:\n%s", out)
+	}
+	if strings.Index(host, "laptop") != 1 {
+		t.Errorf("host name starts at column %d, want 1:\n%q", strings.Index(host, "laptop"), host)
 	}
 }
 
@@ -218,6 +249,29 @@ func TestOfflineAndEmptyStates(t *testing.T) {
 	out = stripANSI(m.View().Content)
 	if !strings.Contains(out, "No coding agents running") {
 		t.Errorf("empty state missing:\n%s", out)
+	}
+}
+
+func TestAgentTitleIsTruncatedToHalfCardWidth(t *testing.T) {
+	m := testModel().WithIcons(false)
+	m.width = 30
+	agent := m.hosts[0].agents[0]
+	agent.Title = strings.Repeat("a", 30)
+	m.hosts[0].agents = []agents.Agent{agent}
+
+	lines := m.renderItem(item{kind: kindAgent, agent: agent}, true, m.width)
+	out := stripANSI(strings.Join(lines, "\n"))
+	innerWidth := m.width - 5
+	maxTitle := innerWidth / 2
+
+	if strings.Contains(out, strings.Repeat("a", maxTitle+1)) {
+		t.Fatalf("agent title exceeds half card width (%d):\n%s", maxTitle, out)
+	}
+	if !strings.Contains(out, "…") {
+		t.Fatalf("agent title should be truncated with an ellipsis:\n%s", out)
+	}
+	if agent.IsCurrent && !strings.Contains(out, "…  here") {
+		t.Fatalf("here marker should follow the truncated title:\n%s", out)
 	}
 }
 
@@ -314,6 +368,17 @@ func TestSessionLabelsUseMutedStyle(t *testing.T) {
 	}
 }
 
+func TestFolderIconUsesYellowStyle(t *testing.T) {
+	m := testModel()
+	raw := m.View().Content
+	if !strings.Contains(raw, m.styles.folder.Render(m.icons.folder)) {
+		t.Fatal("folder icon should use the yellow style")
+	}
+	if got, want := m.styles.folder.GetForeground(), lipgloss.Color("220"); got != want {
+		t.Fatalf("folder icon foreground = %v, want %v", got, want)
+	}
+}
+
 func TestProjectLineShowsGitBranchChangesWithColor(t *testing.T) {
 	m := testModel().WithIcons(false)
 	out := stripANSI(m.View().Content)
@@ -336,15 +401,15 @@ func TestProjectLineShowsGitBranchChangesWithColor(t *testing.T) {
 	}
 }
 
-func TestHostDividerHasBlankLinesAboveAndBelow(t *testing.T) {
+func TestHostDividerHasBlankLineBelowOnly(t *testing.T) {
 	m := testModel().WithIcons(false)
 	out := stripANSI(m.View().Content)
 	lines := strings.Split(out, "\n")
 
 	for i, line := range lines {
-		if strings.Count(line, "─") > 10 && strings.Trim(line, "─") == "" {
-			if i == 0 || i == len(lines)-1 || lines[i-1] != "" || lines[i+1] != "" {
-				t.Fatalf("host divider at line %d should have blank lines above and below:\n%s", i, out)
+		if strings.Count(line, "╌") > 10 && strings.Trim(line, "╌") == "" {
+			if i == 0 || i == len(lines)-1 || lines[i-1] == "" || lines[i+1] != "" {
+				t.Fatalf("host divider at line %d should have no blank line above and one blank line below:\n%s", i, out)
 			}
 			return
 		}

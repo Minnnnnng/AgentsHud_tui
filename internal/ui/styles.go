@@ -14,6 +14,7 @@ type styles struct {
 	done               lipgloss.Style
 	working            lipgloss.Style
 	host               lipgloss.Style
+	folder             lipgloss.Style
 	project            lipgloss.Style
 	agentTitle         lipgloss.Style
 	here               lipgloss.Style
@@ -57,6 +58,8 @@ func newStyles(isDark bool) styles {
 		host: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(lightDark(lipgloss.Color("25"), lipgloss.Color("111"))),
+		folder: lipgloss.NewStyle().
+			Foreground(lightDark(lipgloss.Color("136"), lipgloss.Color("220"))),
 		project:    lipgloss.NewStyle().Bold(true),
 		agentTitle: lipgloss.NewStyle().Bold(true),
 		here: lipgloss.NewStyle().
