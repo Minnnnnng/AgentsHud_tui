@@ -138,6 +138,10 @@ impl App {
         self.search_focus.is_some()
     }
 
+    pub fn should_jump_on_confirm(&self) -> bool {
+        !self.search_input_focused()
+    }
+
     pub fn search_has_no_results(&self) -> bool {
         if self.search_focus.is_none() || self.query.trim().is_empty() {
             return false;
@@ -638,6 +642,22 @@ mod tests {
             app.selected_agent().map(|agent| agent.id),
             Some("first".into())
         );
+    }
+
+    #[test]
+    fn confirm_jumps_outside_search_input_mode() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![agent()];
+        let mut app = App::new(vec![runtime], true);
+        let _ = app.take_dirty();
+
+        assert!(app.should_jump_on_confirm());
+
+        app.search_focus = Some(SearchFocus::Input);
+        assert!(!app.should_jump_on_confirm());
+
+        app.search_focus = Some(SearchFocus::Results);
+        assert!(app.should_jump_on_confirm());
     }
 
     #[test]

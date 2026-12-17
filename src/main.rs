@@ -131,7 +131,7 @@ fn run() -> Result<(), String> {
                         continue;
                     }
                     for (key, text) in parser.feed(&bytes[..read], app.search_input_focused()) {
-                        if key == Key::Confirm && app.search_results_focused() {
+                        if key == Key::Confirm && app.should_jump_on_confirm() {
                             if let Some(agent) = app.selected_agent() {
                                 let notice = jump(
                                     &agent,

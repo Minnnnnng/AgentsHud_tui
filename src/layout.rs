@@ -3,6 +3,7 @@ use crate::domain::{Agent, AgentState, HostStatus};
 use unicode_width::UnicodeWidthChar;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const CARD_BORDER_COLOR: &str = "\x1b[38;5;240m";
 
 pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
     let width = width.max(20);
@@ -10,7 +11,6 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
     let selected_agent = app.selected_agent();
     let mut body = Vec::new();
     let mut selected_line = None;
-    let mut rendered_host = false;
 
     let hosts = app.hosts.iter().filter(|runtime| {
         app.host_tab < 0
@@ -35,16 +35,8 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
             {
                 continue;
             }
-            if rendered_host {
-                body.push(format!(
-                    " {}",
-                    styled(&"╌".repeat(width.saturating_sub(2)), "\x1b[38;5;245m",)
-                ));
-                body.push(String::new());
-            }
-            rendered_host = true;
             if show_header {
-                body.push(host_header(app, runtime));
+                body.push(host_header(app, runtime, width));
             }
             if runtime.host.status == HostStatus::Offline {
                 body.push(format!(" ! Rex couldn't reach {}", runtime.host.label));
@@ -274,14 +266,25 @@ fn tabs_line(app: &App) -> String {
     tabs.join(" ")
 }
 
-fn host_header(app: &App, runtime: &HostRuntime) -> String {
-    let color = match runtime.host.status {
+fn host_header(app: &App, runtime: &HostRuntime, width: usize) -> String {
+    let label_color = match runtime.host.status {
         HostStatus::Online => "\x1b[38;5;39m\x1b[1m",
         HostStatus::Connecting => "\x1b[38;5;245m\x1b[1m",
         HostStatus::Offline => "\x1b[38;5;203m\x1b[1m",
     };
     let icon = host_icon(app, runtime.host.local, runtime.host.status);
-    styled(&format!(" {} {}", icon, runtime.host.label), color)
+    let mut label = styled(&format!("{} {}", icon, runtime.host.label), label_color);
+    let total = width.saturating_sub(1);
+    let max_label_width = total.saturating_sub(2);
+    if visible_width(&label) > max_label_width {
+        label = truncate_line(&label, max_label_width);
+    }
+    let rule_width = total.saturating_sub(visible_width(&label) + 2);
+    format!(
+        " {} {}",
+        label,
+        styled(&"─".repeat(rule_width), CARD_BORDER_COLOR)
+    )
 }
 
 fn footer_lines(app: &App) -> Vec<String> {
@@ -456,7 +459,7 @@ fn render_agent_card(
     } else if agent.state == AgentState::Error {
         "\x1b[38;5;203m"
     } else {
-        "\x1b[38;5;240m"
+        CARD_BORDER_COLOR
     };
     let top = styled(&format!("╭{}╮", "─".repeat(inner_width + 2)), border);
     let bottom = styled(&format!("╰{}╯", "─".repeat(inner_width + 2)), border);
@@ -868,6 +871,49 @@ mod tests {
     }
 
     #[test]
+    fn host_headers_use_the_card_border_rule_without_host_separator() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![test_agent("card")];
+        let remote = HostRuntime::new(Host::remote("remote"));
+        let app = App::new(vec![runtime, remote], true);
+        let (lines, _) = render(&app, 100, 30);
+
+        assert!(
+            !lines.iter().any(|line| line.contains("8<----[ cut here ]")),
+            "host separator should be removed"
+        );
+        let host_rules = lines
+            .iter()
+            .filter(|line| line.contains("\u{f0322}") && line.contains('─'));
+        for line in host_rules {
+            assert_eq!(visible_width(line), 99);
+            assert!(
+                line.contains(CARD_BORDER_COLOR),
+                "host rule should match the card border color: {:?}",
+                line
+            );
+        }
+    }
+
+    #[test]
+    fn session_name_has_no_trailing_rule() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![test_agent("card")];
+        let app = App::new(vec![runtime], true);
+        let (lines, _) = render(&app, 100, 30);
+
+        let session = lines
+            .iter()
+            .find(|line| line.contains("session"))
+            .expect("session label");
+        assert!(
+            !session.contains('-') && !session.contains('─'),
+            "session should not have a trailing rule: {:?}",
+            session
+        );
+    }
+
+    #[test]
     fn host_session_project_and_cards_share_left_edge() {
         let mut runtime = HostRuntime::new(Host::local("laptop"));
         runtime.agents = vec![test_agent("card")];
@@ -1066,8 +1112,8 @@ mod margin_tests {
         let header = lines.first().expect("Agents header");
         let separator = lines
             .iter()
-            .find(|line| line.contains("╌╌╌"))
-            .expect("host separator");
+            .find(|line| line.contains("\u{f0322}") && !line.contains("All"))
+            .expect("host header rule");
         let card = lines
             .iter()
             .find(|line| line.contains('╭'))
