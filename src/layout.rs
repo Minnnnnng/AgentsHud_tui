@@ -342,18 +342,16 @@ fn render_agent_card(
     let is_selected = Some(agent.id.as_str()) == selected.as_ref().map(|agent| agent.id.as_str());
     let inner_width = width.saturating_sub(6).max(10);
     let icon = agent_icon(app, &agent.agent);
-    let title = format!("{} {}", icon, agent.title);
-    let left = if agent.is_current {
-        format!(
-            "{} {}",
-            styled(&title, "\x1b[1m"),
-            styled("· here", "\x1b[38;5;42m")
-        )
-    } else {
-        styled(&title, "\x1b[1m")
-    };
-    let right = state_pill(app, agent);
-    let content = two_column(&left, &right, inner_width);
+    let mut name = format!("{} {}", icon, display_agent(&agent.agent));
+    if agent.is_current {
+        name = format!("{} {}", name, styled("· here", "\x1b[38;5;42m"));
+    }
+    let first_line = two_column(
+        &styled(&name, "\x1b[1m"),
+        &state_pill(app, agent),
+        inner_width,
+    );
+    let second_line = styled(&agent.title, "\x1b[1m");
     let note = if (agent.state == AgentState::Blocked || agent.state == AgentState::Error)
         && !agent.msg.is_empty()
     {
@@ -377,7 +375,13 @@ fn render_agent_card(
     body.push(format!(
         " {} {} {}",
         side,
-        pad_to_width(&content, inner_width),
+        pad_to_width(&first_line, inner_width),
+        side
+    ));
+    body.push(format!(
+        " {} {} {}",
+        side,
+        pad_to_width(&second_line, inner_width),
         side
     ));
     if !note.is_empty() {
@@ -389,6 +393,14 @@ fn render_agent_card(
         ));
     }
     body.push(format!(" {}", bottom));
+}
+
+fn display_agent(agent: &str) -> String {
+    if agent == "pi" {
+        "Pi".to_string()
+    } else {
+        agent.to_string()
+    }
 }
 
 fn filtered_agents<'a>(agents: &'a [Agent], query: &str) -> Vec<&'a Agent> {
@@ -949,6 +961,71 @@ mod duplicate_input_tests {
             input_boxes, 1,
             "filter mode should render exactly one search input: {:?}",
             lines
+        );
+    }
+}
+
+#[cfg(test)]
+mod card_layout_tests {
+    use super::*;
+    use crate::app::{App, HostRuntime};
+    use crate::domain::Host;
+
+    fn plain(line: &str) -> String {
+        let mut out = String::new();
+        let mut in_escape = false;
+        for ch in line.chars() {
+            if in_escape {
+                if ch == 'm' {
+                    in_escape = false;
+                }
+                continue;
+            }
+            if ch == '\x1b' {
+                in_escape = true;
+                continue;
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    #[test]
+    fn card_first_line_shows_agent_and_status_and_second_line_shows_title() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        let mut agent = super::tests::test_agent("custom title");
+        agent.agent = "codex".into();
+        agent.is_current = true;
+        runtime.agents = vec![agent];
+        let app = App::new(vec![runtime], true);
+        let (lines, _) = render(&app, 100, 30);
+
+        let top = lines
+            .iter()
+            .position(|line| plain(line).contains('╭'))
+            .expect("card top border");
+        let first = plain(&lines[top + 1]);
+        let second = plain(&lines[top + 2]);
+
+        assert!(
+            first.contains("codex"),
+            "first line missing agent name: {:?}",
+            first
+        );
+        assert!(
+            first.contains("here"),
+            "first line missing here marker: {:?}",
+            first
+        );
+        assert!(
+            first.contains("Idle"),
+            "first line missing status: {:?}",
+            first
+        );
+        assert!(
+            second.contains("custom title"),
+            "second line missing title: {:?}",
+            second
         );
     }
 }
