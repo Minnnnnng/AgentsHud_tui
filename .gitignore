@@ -1,9 +1,3 @@
-# Compiled binaries
-/rex-agents-tui
-/rex-agents
-*.exe
-*.test
-
 # Coverage / profiling output
 *.out
 *.prof

@@ -1,5 +1,5 @@
 -- Runs inside `rex do -e` so every API call shares one Rex connection and one
--- process per host. Returns raw terminal-block data; Go resolves agents.
+-- process per host. Returns raw terminal-block data; Rust resolves agents.
 -- A connection must be attached to a session before per-session methods work,
 -- so each session is attached (which also yields its view) and detached again.
 local out = { sessions = {} }

@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::process::Command;
 
-const COLLECT_SCRIPT: &str = include_str!("../internal/agents/collect.lua");
+const COLLECT_SCRIPT: &str = include_str!("collect.lua");
 
 #[derive(Debug, Deserialize)]
 struct HostsResponse {

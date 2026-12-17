@@ -2,7 +2,7 @@
 
 A low-memory, zero-idle-burn terminal UI for monitoring coding agents running in [Rex](https://rex.superlogical.com/).
 
-This branch contains the native Rust implementation with direct local Rex IPC support. The Go implementation remains available on `backup/main-before-rust` for reference.
+This branch contains the native Rust implementation with direct local Rex IPC support.
 
 ## Features
 
