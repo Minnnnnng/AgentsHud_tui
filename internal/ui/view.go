@@ -38,6 +38,79 @@ type item struct {
 	note    bool
 }
 
+func containsFold(s, qLower string) bool {
+	if qLower == "" {
+		return true
+	}
+	if len(s) < len(qLower) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), qLower)
+		}
+	}
+	for i := 0; i < len(qLower); i++ {
+		if qLower[i] >= 0x80 {
+			return strings.Contains(strings.ToLower(s), qLower)
+		}
+	}
+	n := len(qLower)
+	for i := 0; i <= len(s)-n; i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != qLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func agentMatches(a agents.Agent, hostLabel, qLower string) bool {
+	return containsFold(a.Project, qLower) ||
+		containsFold(a.Context, qLower) ||
+		containsFold(a.Agent, qLower) ||
+		containsFold(a.Title, qLower) ||
+		containsFold(a.State, qLower) ||
+		containsFold(a.Msg, qLower) ||
+		containsFold(hostLabel, qLower)
+}
+
+func (m Model) visibleAgentCount() int {
+	q := strings.ToLower(strings.TrimSpace(m.query))
+	var hosts []*hostRuntime
+	if m.hostTabs >= 0 && m.hostTabs < len(m.hosts) {
+		hosts = m.hosts[m.hostTabs : m.hostTabs+1]
+	} else {
+		hosts = m.hosts
+	}
+	count := 0
+	for _, hr := range hosts {
+		if hr.host.Status == agents.StatusOffline || (hr.host.Status == agents.StatusConnecting && !hr.loaded) {
+			continue
+		}
+		if q == "" {
+			count += len(hr.agents)
+			continue
+		}
+		for _, a := range hr.agents {
+			if agentMatches(a, hr.host.Label, q) {
+				count++
+			}
+		}
+	}
+	return count
+}
+
 func filterAgents(hr *hostRuntime, query string) []agents.Agent {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
@@ -45,10 +118,7 @@ func filterAgents(hr *hostRuntime, query string) []agents.Agent {
 	}
 	out := make([]agents.Agent, 0, len(hr.agents))
 	for _, a := range hr.agents {
-		hay := strings.ToLower(strings.Join([]string{
-			a.Project, a.Context, a.Agent, a.Title, a.State, a.Msg, hr.host.Label,
-		}, " "))
-		if strings.Contains(hay, q) {
+		if agentMatches(a, hr.host.Label, q) {
 			out = append(out, a)
 		}
 	}
@@ -79,8 +149,12 @@ func (m Model) render() string {
 	if total == 0 {
 		selItem = -1
 	} else if sel >= total {
-		sel = total - 1
-		items, total, selItem = m.buildItems(sel)
+		for i := len(items) - 1; i >= 0; i-- {
+			if items[i].kind == kindAgent {
+				selItem = i
+				break
+			}
+		}
 	}
 
 	avail := height - len(header) - len(footer)

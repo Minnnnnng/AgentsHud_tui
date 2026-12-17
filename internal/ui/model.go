@@ -21,24 +21,25 @@ type hostRuntime struct {
 
 // Model is the Bubble Tea model for the agents TUI.
 type Model struct {
-	ctx         context.Context
-	eng         *agents.Engine
-	interval    time.Duration
-	hosts       []*hostRuntime
-	hostTabs    int // -1 = all hosts, else index into hosts
-	query       string
-	input       bool
-	selected    int
-	width       int
-	height      int
-	spinner     int
-	notice      string
-	noticeWarn  bool
-	noticeUntil time.Time
-	events      <-chan struct{}
-	jumping     bool
-	styles      styles
-	icons       iconSet
+	ctx           context.Context
+	eng           *agents.Engine
+	interval      time.Duration
+	hosts         []*hostRuntime
+	hostTabs      int // -1 = all hosts, else index into hosts
+	query         string
+	input         bool
+	selected      int
+	width         int
+	height        int
+	spinner       int
+	spinnerActive bool
+	notice        string
+	noticeWarn    bool
+	noticeSeq     int
+	events        <-chan struct{}
+	jumping       bool
+	styles        styles
+	icons         iconSet
 }
 
 type hostResultMsg struct {
@@ -50,6 +51,7 @@ type hostResultMsg struct {
 type eventSignalMsg struct{}
 type refreshTickMsg time.Time
 type spinnerTickMsg time.Time
+type noticeClearMsg struct{ seq int }
 
 type jumpDoneMsg struct {
 	notice  string
@@ -96,7 +98,7 @@ func (m Model) Init() tea.Cmd {
 			cmds = append(cmds, c)
 		}
 	}
-	cmds = append(cmds, tea.RequestBackgroundColor, waitEventCmd(m.events), m.spinnerTick(), m.refreshTick())
+	cmds = append(cmds, tea.RequestBackgroundColor, waitEventCmd(m.events), m.ensureSpinner(), m.refreshTick())
 	return tea.Batch(cmds...)
 }
 
@@ -155,6 +157,38 @@ func (m *Model) hostByID(id string) *hostRuntime {
 	return nil
 }
 
+func (m Model) hasWorkingAgent() bool {
+	for _, hr := range m.hosts {
+		for _, a := range hr.agents {
+			if a.State == "working" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *Model) ensureSpinner() tea.Cmd {
+	if m.spinnerActive || !m.hasWorkingAgent() {
+		return nil
+	}
+	m.spinnerActive = true
+	return m.spinnerTick()
+}
+
+func (m *Model) setNotice(text string, warn bool, ttl time.Duration) tea.Cmd {
+	m.notice = text
+	m.noticeWarn = warn
+	m.noticeSeq++
+	if text == "" || ttl <= 0 {
+		return nil
+	}
+	seq := m.noticeSeq
+	return tea.Tick(ttl, func(time.Time) tea.Msg {
+		return noticeClearMsg{seq: seq}
+	})
+}
+
 func (m Model) spinnerTick() tea.Cmd {
 	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg { return spinnerTickMsg(t) })
 }
@@ -182,12 +216,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinnerTickMsg:
-		m.spinner++
-		if m.notice != "" && !m.noticeUntil.IsZero() && !time.Now().Before(m.noticeUntil) {
-			m.notice = ""
-			m.noticeUntil = time.Time{}
+		if !m.hasWorkingAgent() {
+			m.spinnerActive = false
+			return m, nil
 		}
+		m.spinner++
 		return m, m.spinnerTick()
+
+	case noticeClearMsg:
+		if msg.seq == m.noticeSeq {
+			m.notice = ""
+		}
+		return m, nil
 
 	case refreshTickMsg:
 		var cmds []tea.Cmd
@@ -236,19 +276,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			hr.pending = false
 			cmd = m.startCollect(hr)
 		}
+		spinCmd := m.ensureSpinner()
 		m.clampSelection()
-		return m, cmd
+		return m, tea.Batch(cmd, spinCmd)
 
 	case jumpDoneMsg:
 		m.jumping = false
-		if msg.notice != "" {
-			m.notice = msg.notice
-			m.noticeWarn = msg.warning
-			m.noticeUntil = time.Now().Add(6 * time.Second)
-		} else {
-			m.notice = ""
-		}
-		var cmds []tea.Cmd
+		noticeCmd := m.setNotice(msg.notice, msg.warning, 6*time.Second)
+		cmds := []tea.Cmd{noticeCmd}
 		for _, hr := range m.hosts {
 			if !hr.host.Local && m.eng.NoRemote {
 				continue
@@ -308,7 +343,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "g":
 		m.selected = 0
 	case "G":
-		if n := len(m.visibleAgents()); n > 0 {
+		if n := m.visibleAgentCount(); n > 0 {
 			m.selected = n - 1
 		}
 	case "/":
@@ -351,15 +386,13 @@ func (m Model) startJump(target agents.Agent) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.jumping = true
-	m.notice = "Jumping to " + target.Project + "…"
-	m.noticeWarn = false
-	m.noticeUntil = time.Now().Add(8 * time.Second)
+	noticeCmd := m.setNotice("Jumping to "+target.Project+"…", false, 8*time.Second)
 	ctx := m.ctx
 	eng := m.eng
-	return m, func() tea.Msg {
+	return m, tea.Batch(noticeCmd, func() tea.Msg {
 		notice, warning := eng.Jump(ctx, target)
 		return jumpDoneMsg{notice: notice, warning: warning}
-	}
+	})
 }
 
 func (m *Model) cycleHost(delta int) {
@@ -385,7 +418,7 @@ func (m *Model) visibleAgents() []agents.Agent {
 }
 
 func (m *Model) clampSelection() {
-	n := len(m.visibleAgents())
+	n := m.visibleAgentCount()
 	if n == 0 {
 		m.selected = 0
 		return
