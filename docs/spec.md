@@ -98,6 +98,7 @@ Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
   - 标题，最多两行，超长以 `…` 截断
   - 右上角状态：`working` 显示当前 spinner，`blocked` 显示圆角 `Blocked` 胶囊，`error` 显示 `ERR`，`unknown` 显示 `UNK`
 - 卡片不重复显示文件夹名或 branch changes。
+- 非选中卡片统一使用灰色边框，选中卡片使用高亮边框。
 - Board 模式不渲染第二行 host tabs；`Tab` / `Shift+Tab` 用于切换 lane 焦点，`[` / `]` 用于 host 切换。
 - 布局按卡片宽度和间隔动态计算：
   - 4 个展开列：126 列

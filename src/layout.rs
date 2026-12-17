@@ -193,13 +193,7 @@ fn board_card(app: &App, agent: &Agent, selected: bool) -> Vec<String> {
     let border = if selected {
         "\x1b[1;38;5;39m"
     } else {
-        match agent.state {
-            AgentState::Blocked => "\x1b[38;5;214m",
-            AgentState::Error => "\x1b[38;5;203m",
-            AgentState::Done => "\x1b[38;5;42m",
-            AgentState::Idle | AgentState::Unknown => "\x1b[38;5;245m",
-            AgentState::Working => "\x1b[38;5;39m",
-        }
+        CARD_BORDER_COLOR
     };
 
     let top = styled(&format!("╭{}╮", "─".repeat(inner_width + 2)), border);
@@ -2139,6 +2133,35 @@ mod board_layout_tests {
         assert!(
             joined.contains('\u{e0b6}') && joined.contains('\u{e0b4}'),
             "blocked board card should use rounded capsule caps: {joined:?}"
+        );
+    }
+
+    #[test]
+    fn non_selected_board_cards_use_the_same_gray_border() {
+        let app = board_app(Vec::new());
+        let states = [
+            AgentState::Working,
+            AgentState::Blocked,
+            AgentState::Error,
+            AgentState::Done,
+            AgentState::Idle,
+            AgentState::Unknown,
+        ];
+
+        for state in states {
+            let agent = board_agent("card", state);
+            let lines = board_card(&app, &agent, false);
+            assert!(
+                lines.iter().all(|line| line.contains(CARD_BORDER_COLOR)),
+                "non-selected {state:?} card should use the neutral gray border: {lines:?}"
+            );
+        }
+
+        let agent = board_agent("selected card", AgentState::Working);
+        let lines = board_card(&app, &agent, true);
+        assert!(
+            lines.iter().all(|line| line.contains("\x1b[1;38;5;39m")),
+            "selected board card should use the highlight border: {lines:?}"
         );
     }
 

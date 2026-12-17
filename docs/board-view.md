@@ -60,6 +60,8 @@ Cards do not repeat the project folder or branch changes. Those remain on the pr
 
 A long title is truncated on the second line with `…`.
 
+Non-selected cards use the same neutral gray border. Only the selected card uses the highlight border.
+
 ## Layout
 
 Card width is 30 columns. Expanded lanes are separated by two spaces.
