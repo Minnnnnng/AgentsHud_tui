@@ -1,6 +1,5 @@
 use crate::app::{App, BoardLane, HostRuntime, ViewMode};
 use crate::domain::{Agent, AgentState, HostStatus};
-use crate::settings::FALLBACK_AGENT_ICON;
 use unicode_width::UnicodeWidthChar;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -1032,14 +1031,22 @@ fn project_icon(app: &App) -> &'static str {
     }
 }
 
-fn agent_icon(app: &App, name: &str) -> &str {
+fn agent_icon(app: &App, name: &str) -> &'static str {
     if !app.icons {
         return "*";
     }
-    app.agent_icons
-        .get(name)
-        .map(String::as_str)
-        .unwrap_or(FALLBACK_AGENT_ICON)
+    match name {
+        "pi" => "\u{f03ff}",
+        "claude" => "\u{f0ae2}",
+        "codex" => "\u{f0169}",
+        "agy" => "\u{f0674}",
+        "gemini" => "\u{f1545}",
+        "opencode" => "\u{f018d}",
+        "amp" => "\u{f0db3}",
+        "aider" => "\u{f03eb}",
+        "crush" => "\u{f01a6}",
+        _ => "\u{f06a9}",
+    }
 }
 
 fn truncate_line(line: &str, width: usize) -> String {
