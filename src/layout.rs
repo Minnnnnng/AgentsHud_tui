@@ -54,24 +54,27 @@ fn board_lanes<'a>(agents: &'a [Agent]) -> Vec<BoardLaneData<'a>> {
 }
 
 fn board_lane_header(lane: BoardLane, count: usize) -> String {
-    styled(
-        &format!("{} {}", lane.label(), count),
-        if lane == BoardLane::Working {
-            "\x1b[38;5;39m\x1b[1m"
-        } else if lane == BoardLane::Other {
-            "\x1b[38;5;203m\x1b[1m"
-        } else if lane == BoardLane::Done {
-            "\x1b[38;5;42m"
-        } else {
-            "\x1b[38;5;245m"
-        },
+    format!(
+        " {}",
+        styled(
+            &format!("{} {}", lane.label(), count),
+            if lane == BoardLane::Working {
+                "\x1b[38;5;39m\x1b[1m"
+            } else if lane == BoardLane::Other {
+                "\x1b[38;5;203m\x1b[1m"
+            } else if lane == BoardLane::Done {
+                "\x1b[38;5;42m"
+            } else {
+                "\x1b[38;5;245m"
+            },
+        )
     )
 }
 
 fn board_project_header(app: &App, project: &str, changes: usize, width: usize) -> String {
     let icon = if app.icons { "\u{f07c}" } else { ">" };
     let mut text = format!(
-        "{} {}",
+        " {} {}",
         styled(icon, "\x1b[38;5;220m"),
         styled(project, "\x1b[1m")
     );
@@ -559,12 +562,9 @@ fn tabs_line(app: &App) -> String {
                 BoardLane::Idle => "Idle",
             };
             if lane == app.board_lane {
-                tabs.push(styled(
-                    &format!(" {} ", label),
-                    "\x1b[48;5;231m\x1b[38;5;16m\x1b[1m",
-                ));
+                tabs.push(styled(label, "\x1b[48;5;231m\x1b[38;5;16m\x1b[1m"));
             } else {
-                tabs.push(styled(&format!(" {} ", label), "\x1b[38;5;245m"));
+                tabs.push(styled(label, "\x1b[38;5;245m"));
             }
         }
         return tabs.join(" ");
@@ -1890,6 +1890,65 @@ mod board_layout_tests {
         assert!(
             header.contains("±3"),
             "project header should include change count: {header:?}"
+        );
+    }
+
+    #[test]
+    fn board_title_project_icon_and_cards_align_with_agents_header() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![board_agent("working card", AgentState::Working)];
+        let mut app = App::new(vec![runtime], false);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+
+        let (lines, _) = render(&app, BOARD_WIDE_WIDTH, 40);
+        let rendered = lines.iter().map(|line| plain(line)).collect::<Vec<_>>();
+
+        let left_edge = |line: &str| {
+            line.chars()
+                .position(|ch| !ch.is_whitespace())
+                .unwrap_or(usize::MAX)
+        };
+
+        assert_eq!(
+            left_edge(&rendered[0]),
+            1,
+            "Agents should start at column 1"
+        );
+        assert_eq!(
+            left_edge(&rendered[1]),
+            1,
+            "Board title should align with Agents"
+        );
+
+        let lane_line = rendered
+            .iter()
+            .find(|line| line.contains("WORKING"))
+            .expect("board lane title");
+        assert_eq!(
+            left_edge(lane_line),
+            1,
+            "Board lane title should align with Agents"
+        );
+
+        let project_line = rendered
+            .iter()
+            .find(|line| line.contains("project"))
+            .expect("project header");
+        assert_eq!(
+            left_edge(project_line),
+            1,
+            "Project icon should align with Agents"
+        );
+
+        let card_line = rendered
+            .iter()
+            .find(|line| line.contains("working card"))
+            .expect("board card");
+        assert_eq!(
+            left_edge(card_line),
+            1,
+            "Board card should align with Agents"
         );
     }
 }
