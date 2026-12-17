@@ -98,7 +98,8 @@ Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
   - 标题，最多两行，超长以 `…` 截断
   - 右上角状态：`working` 显示当前 spinner，`blocked` 显示圆角 `Blocked` 胶囊，`error` 显示 `ERR`，`unknown` 显示 `UNK`
 - 卡片不重复显示文件夹名、branch 或 branch changes。
-- 每个项目组在最后一张卡片下面显示一次 branch 和变化量。
+- 每个项目组在最后一张卡片下面显示一次 branch 和变化量；`±` 与数字同色。
+- 分支名过长时优先截断分支名，完整保留变化量。
 - 非选中卡片统一使用灰色边框，选中卡片使用高亮边框。
 - Board 模式不渲染第二行 host tabs；`Tab` / `Shift+Tab` 用于切换 lane 焦点，`[` / `]` 用于 host 切换。
 - 布局按卡片最小宽度和间隔动态计算：
@@ -188,7 +189,11 @@ Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
 
 ### 4.2 配置文件兼容
 - 路径：`$XDG_CONFIG_HOME/agentsHud/settings.toml`，默认 `~/.config/agentsHud/settings.toml`。
-- 行为：文件不存在时自动创建父目录（`0755`）并以 `0600` 写入内置白名单；文件已存在时**绝不覆盖**，读取 `[agents]` 映射并合并覆盖内置白名单（进程名转小写并去除前导 `-`）。
+- 行为：文件不存在时自动创建父目录（`0755`）并以 `0600` 写入内置 `[agents]`、`[agent-icons]` 与 `[ui]` 默认配置；文件已存在时**绝不覆盖**。
+- `[agents]` 保持原有字符串语法：`进程名/应用名 = canonical agent name`，读取后与内置白名单合并覆盖（进程名转小写并去除前导 `-`）。
+- `[agent-icons]` 使用 `canonical agent name = Nerd Font icon`；键和值去除首尾空白，未配置的 agent 使用小机器人兜底图标 `󰚩`。
+- `[ui].default_view` 支持 `list` / `board`，缺省或空值按 `list` 处理，非法值启动时报错。
+- `--no-icons` 完全忽略 `[agent-icons]` 配置，并使用纯文本图标。
 
 ### 4.3 快捷键映射
 | 按键 | 行为 |

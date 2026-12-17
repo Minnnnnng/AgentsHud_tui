@@ -24,6 +24,8 @@ Each lane is grouped by project folder. The board is read-only; agent state come
 
 Board mode does not render a host-tab row. `Tab` and `Shift+Tab` control board lanes, not hosts.
 
+The startup view is configured by `[ui].default_view` in `settings.toml`; supported values are `list` and `board`, with `list` as the fallback.
+
 ## Lane headers and separators
 
 Every expanded lane keeps a status header in this form:
@@ -103,6 +105,8 @@ w Working (2)                 ! Other (1)                 v (1)     - (1)
 - No vertical guide line is used.
 - The project header shows the folder icon and folder name.
 - The branch and change count are shown once below the last card in the group.
+- `±N` and its number use the same color.
+- If the branch is too long, the branch is truncated first; the change count remains visible.
 - If the folder name is too long, the folder name is truncated.
 
 ## Performance

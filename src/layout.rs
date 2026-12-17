@@ -1,5 +1,6 @@
 use crate::app::{App, BoardLane, HostRuntime, ViewMode};
 use crate::domain::{Agent, AgentState, HostStatus};
+use crate::settings::FALLBACK_AGENT_ICON;
 use unicode_width::UnicodeWidthChar;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -136,19 +137,28 @@ fn board_project_header(app: &App, project: &str, width: usize) -> String {
 }
 
 fn board_project_footer(app: &App, branch: &str, changes: usize, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+
     let icon = if app.icons { "\u{f062c}" } else { "⎇" };
     let branch = if branch.is_empty() {
         "unknown".to_string()
     } else {
         branch.to_string()
     };
-    let text = format!(
-        " {} {} ±{}",
+    let marker = format!("±{}", changes);
+    let marker_width = visible_width(&marker);
+    let prefix_width = 1 + visible_width(icon) + 1 + 1;
+    let branch_width = width.saturating_sub(prefix_width + marker_width);
+    let branch = truncate_title(&branch, branch_width);
+
+    format!(
+        " {} {} {}",
         styled(icon, "\x1b[38;5;245m"),
         styled(&branch, "\x1b[38;5;245m"),
-        styled(&changes.to_string(), "\x1b[38;5;214m")
-    );
-    truncate_line(&text, width)
+        styled(&marker, "\x1b[38;5;214m")
+    )
 }
 
 fn board_state_marker(app: &App, agent: &Agent) -> String {
@@ -1022,22 +1032,14 @@ fn project_icon(app: &App) -> &'static str {
     }
 }
 
-fn agent_icon(app: &App, name: &str) -> &'static str {
+fn agent_icon(app: &App, name: &str) -> &str {
     if !app.icons {
         return "*";
     }
-    match name {
-        "pi" => "\u{f03ff}",
-        "claude" => "\u{f0ae2}",
-        "codex" => "\u{f0169}",
-        "agy" => "\u{f0674}",
-        "gemini" => "\u{f1545}",
-        "opencode" => "\u{f018d}",
-        "amp" => "\u{f0db3}",
-        "aider" => "\u{f03eb}",
-        "crush" => "\u{f01a6}",
-        _ => "\u{f06a9}",
-    }
+    app.agent_icons
+        .get(name)
+        .map(String::as_str)
+        .unwrap_or(FALLBACK_AGENT_ICON)
 }
 
 fn truncate_line(line: &str, width: usize) -> String {
@@ -2286,11 +2288,29 @@ mod board_layout_tests {
         let app = board_app(Vec::new());
         let footer = board_project_footer(&app, "main", 3, BOARD_MIN_CARD_WIDTH);
 
+        assert!(
+            footer.contains("\x1b[38;5;214m±3\x1b[0m"),
+            "± and its count should use the same color: {footer:?}"
+        );
         let footer = plain(&footer);
         assert!(
             footer.contains("main") && footer.contains("±3"),
             "project footer should include branch and change count: {footer:?}"
         );
+    }
+
+    #[test]
+    fn board_project_footer_truncates_branch_before_changes() {
+        let app = board_app(Vec::new());
+        let footer = board_project_footer(&app, &"x".repeat(100), 123, BOARD_MIN_CARD_WIDTH);
+        let rendered = plain(&footer);
+
+        assert!(
+            rendered.ends_with("±123"),
+            "change count should remain visible after branch truncation: {rendered:?}"
+        );
+        assert!(rendered.contains('…'));
+        assert!(visible_width(&rendered) <= BOARD_MIN_CARD_WIDTH);
     }
 
     #[test]
