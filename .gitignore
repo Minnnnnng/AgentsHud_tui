@@ -1,0 +1,16 @@
+# Compiled binaries
+/rex-agents-tui
+/rex-agents
+*.exe
+*.test
+
+# Coverage / profiling output
+*.out
+*.prof
+coverage.*
+
+# Editor / OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
