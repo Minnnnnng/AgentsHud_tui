@@ -5,7 +5,7 @@ use unicode_width::UnicodeWidthChar;
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CARD_BORDER_COLOR: &str = "\x1b[38;5;240m";
 
-const BOARD_CARD_WIDTH: usize = 30;
+const BOARD_MIN_CARD_WIDTH: usize = 30;
 const BOARD_COLLAPSED_WIDTH: usize = 6;
 const BOARD_COLUMN_GAP: usize = 2;
 const BOARD_LANE_COUNT: usize = 4;
@@ -181,8 +181,8 @@ fn board_title_lines(title: &str, width: usize) -> (String, String) {
     (first, second)
 }
 
-fn board_card(app: &App, agent: &Agent, selected: bool) -> Vec<String> {
-    let inner_width = BOARD_CARD_WIDTH.saturating_sub(5);
+fn board_card(app: &App, agent: &Agent, selected: bool, card_width: usize) -> Vec<String> {
+    let inner_width = card_width.saturating_sub(5);
     let icon = agent_icon(app, &agent.agent);
     let name = display_agent(&agent.agent);
     let header_left = styled(&format!("{} {}", icon, name), "\x1b[1m");
@@ -215,9 +215,10 @@ fn board_column(
     selected_agent: Option<&Agent>,
     active: bool,
     expanded: bool,
+    card_width: usize,
 ) -> BoardColumnRender {
     let width = if expanded {
-        BOARD_CARD_WIDTH
+        card_width
     } else {
         BOARD_COLLAPSED_WIDTH
     };
@@ -249,7 +250,7 @@ fn board_column(
                 if selected {
                     selected_line = Some(lines.len());
                 }
-                lines.extend(board_card(app, agent, selected));
+                lines.extend(board_card(app, agent, selected, card_width));
             }
         }
         if count == 0 {
@@ -265,10 +266,20 @@ fn board_column(
     }
 }
 
-fn board_expanded_count(width: usize) -> usize {
+fn board_card_width(width: usize) -> usize {
+    let four_lane_minimum =
+        BOARD_MIN_CARD_WIDTH * BOARD_LANE_COUNT + BOARD_COLUMN_GAP * (BOARD_LANE_COUNT - 1);
+    if width >= four_lane_minimum {
+        (width - BOARD_COLUMN_GAP * (BOARD_LANE_COUNT - 1)) / BOARD_LANE_COUNT
+    } else {
+        BOARD_MIN_CARD_WIDTH
+    }
+}
+
+fn board_expanded_count(width: usize, card_width: usize) -> usize {
     let mut expanded = 1;
     for count in 1..=BOARD_LANE_COUNT {
-        let total = BOARD_CARD_WIDTH * count
+        let total = card_width * count
             + BOARD_COLLAPSED_WIDTH * (BOARD_LANE_COUNT - count)
             + BOARD_COLUMN_GAP * (BOARD_LANE_COUNT - 1);
         if total <= width {
@@ -297,6 +308,15 @@ fn expanded_board_lanes(
     active: BoardLane,
     max_count: usize,
 ) -> Vec<BoardLane> {
+    if max_count >= BOARD_LANE_COUNT {
+        return vec![
+            BoardLane::Working,
+            BoardLane::Other,
+            BoardLane::Done,
+            BoardLane::Idle,
+        ];
+    }
+
     let mut expanded = vec![active];
     if max_count <= 1 {
         return expanded;
@@ -322,7 +342,8 @@ fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) 
     let agents = app.visible_agents();
     let lanes = board_lanes(&agents);
     let selected_agent = app.selected_agent();
-    let expanded_count = board_expanded_count(width);
+    let card_width = board_card_width(width);
+    let expanded_count = board_expanded_count(width, card_width);
     let expanded_lanes = expanded_board_lanes(&lanes, app.board_lane, expanded_count);
 
     let mut columns = Vec::new();
@@ -335,7 +356,14 @@ fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) 
         } else {
             None
         };
-        let column = board_column(app, lane_data, selected_in_lane, active, expanded);
+        let column = board_column(
+            app,
+            lane_data,
+            selected_in_lane,
+            active,
+            expanded,
+            card_width,
+        );
         if column.selected_line.is_some() {
             selected_line = column.selected_line;
         }
@@ -2150,7 +2178,7 @@ mod board_layout_tests {
 
         for state in states {
             let agent = board_agent("card", state);
-            let lines = board_card(&app, &agent, false);
+            let lines = board_card(&app, &agent, false, BOARD_MIN_CARD_WIDTH);
             assert!(
                 lines.iter().all(|line| line.contains(CARD_BORDER_COLOR)),
                 "non-selected {state:?} card should use the neutral gray border: {lines:?}"
@@ -2158,11 +2186,50 @@ mod board_layout_tests {
         }
 
         let agent = board_agent("selected card", AgentState::Working);
-        let lines = board_card(&app, &agent, true);
+        let lines = board_card(&app, &agent, true, BOARD_MIN_CARD_WIDTH);
         assert!(
             lines.iter().all(|line| line.contains("\x1b[1;38;5;39m")),
             "selected board card should use the highlight border: {lines:?}"
         );
+    }
+
+    #[test]
+    fn board_expands_all_four_lanes_when_width_allows() {
+        let mut app = board_app(vec![
+            board_agent("working card", AgentState::Working),
+            board_agent("done card", AgentState::Done),
+        ]);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+
+        let (lines, _) = render(&app, 126, 40);
+        let joined = lines
+            .iter()
+            .map(|line| plain(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(joined.contains("w Working (1)"));
+        assert!(joined.contains("! Other (0)"));
+        assert!(joined.contains("v Done (1)"));
+        assert!(joined.contains("- Idle (0)"));
+        assert!(!joined.contains("! (0)"));
+        assert!(!joined.contains("- (0)"));
+    }
+
+    #[test]
+    fn board_cards_grow_after_all_four_lanes_fit() {
+        assert_eq!(board_card_width(126), 30);
+        assert_eq!(board_card_width(130), 31);
+        assert_eq!(board_card_width(138), 33);
+
+        let mut app = board_app(vec![board_agent("working card", AgentState::Working)]);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+
+        let agent = board_agent("working card", AgentState::Working);
+        let card = board_card(&app, &agent, false, board_card_width(130));
+        assert_eq!(visible_width(card.first().expect("card top border")), 31);
     }
 
     #[test]
@@ -2182,7 +2249,7 @@ mod board_layout_tests {
     #[test]
     fn board_project_header_keeps_change_count_when_width_allows() {
         let app = board_app(Vec::new());
-        let header = board_project_header(&app, "AgentsHud_tui", 3, BOARD_CARD_WIDTH);
+        let header = board_project_header(&app, "AgentsHud_tui", 3, BOARD_MIN_CARD_WIDTH);
 
         assert!(
             header.contains("±3"),

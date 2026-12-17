@@ -64,16 +64,18 @@ Non-selected cards use the same neutral gray border. Only the selected card uses
 
 ## Layout
 
-Card width is 30 columns. Expanded lanes are separated by two spaces.
+Card width is at least 30 columns. Expanded lanes are separated by two spaces.
 
 The renderer chooses how many lanes can be fully expanded from the terminal width:
 
-- 4 expanded lanes require 126 columns.
+- 4 expanded lanes require at least 126 columns.
 - 3 expanded lanes plus 1 collapsed lane require 102 columns.
 - 2 expanded lanes plus 2 collapsed lanes require 78 columns.
 - 1 expanded lane plus 3 collapsed lanes require 54 columns.
 
-When lane focus moves to a collapsed lane, that lane expands and another lane collapses. The active lane always stays expanded. Remaining expansion slots are used only for lanes that contain agents; lanes with no agents collapse first and are not expanded merely to fill available width. The layout otherwise prefers the right neighbor, and then the left neighbor.
+When the terminal is wide enough for four lanes, all four lanes expand, including lanes with zero agents. Extra width is divided evenly among the four cards, so cards grow beyond the 30-column minimum.
+
+When fewer than four lanes fit, the active lane always stays expanded. Remaining expansion slots are used only for lanes that contain agents; lanes with no agents collapse first and are not expanded merely to fill available width. The layout otherwise prefers the right neighbor, and then the left neighbor.
 
 ## Two expanded and two collapsed lanes
 
