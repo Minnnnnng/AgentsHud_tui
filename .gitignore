@@ -11,3 +11,6 @@ coverage.*
 
 # Rust build artifacts
 /target/
+
+# Local release binary
+/rex-agents-tui
