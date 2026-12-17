@@ -1,144 +1,105 @@
----
-version: v1.0
----
-
 # Rex Agents TUI
 
-Terminal UI (Go + [Bubble Tea](https://github.com/charmbracelet/bubbletea)) port of [rex-agents-hud](https://github.com/justinyanme/rex-agents-hud): watch running coding agents across local and remote Rex hosts, sorted by attention priority, and jump to the agent's pane with Enter.
+A low-memory, zero-idle-burn terminal UI for monitoring coding agents running in [Rex](https://rex.superlogical.com/).
 
-## 变更记录
-
-| 版本 | 日期       | 变更内容           |
-| ---- | ---------- | ------------------ |
-| v1.0 | 2026-12-17 | 初稿完成，覆盖采集、TUI、跳转与 statusline |
+This branch contains the native Rust implementation with direct local Rex IPC support. The Go implementation remains available on `backup/main-before-rust` for reference.
 
 ## Features
 
-- Aggregates the local Rex server and every host from `rex hosts --json`, polling each in one `rex do -e` process per host.
-- Detects built-in `pi`, `agy`, `claude`, `codex`, `opencode`, `amp`, `aider`, `gemini`, `crush` from foreground processes, ancestors, and program status (`agent_list.lua` / `RexAgentsHUD.swift` rules); the whitelist is user-configurable in TOML.
-- States `blocked` > `error` > `done` > `working` > `idle` > `unknown`, with braille spinner for working agents and progress percent when reported.
-- Event-driven refresh via `rex events --all --json` with a 150 ms debounce, plus a fallback interval.
-- Session/project/window grouping with host separators, `here` marker for the focused local pane, filter, host tabs, offline/connecting states, and a jump notice line.
-- Title parsing for `pi` / `agy` / `codex`, including the local Antigravity CLI summaries DB read (via `lsof` + `sqlite3` when present).
-- Nerd Font icons for hosts, projects, agents and states, with `--no-icons` falling back to plain glyphs for terminals without a Nerd Font.
-- Single-line `--statusline` mode for tmux or Rex status bars.
+- Single-process, single-threaded terminal UI
+- Direct local Rex Unix-socket IPC with automatic CLI fallback
+- Host, session, project, and agent grouping
+- Real-time filtering and host tabs
+- Jump to the selected agent's Rex pane
+- Optional Nerd Font icons or plain text mode
+- Low memory footprint and no idle CPU burn
+- No persistent `rex events` subprocess
+
+## Requirements
+
+- macOS
+- Rust 1.82 or newer
+- The `rex` CLI available on `PATH`, or configured with `REX_BIN`
+- A running local Rex server for direct IPC
 
 ## Build
 
 ```bash
-go build -o rex-agents-tui .
+cargo build --release
 ```
 
-Requires Go 1.27+ and the `rex` CLI (`REX_BIN` overrides discovery; otherwise `PATH` then standard install paths).
-
-## Usage
-
-```bash
-rex-agents-tui                 # local + remote hosts
-rex-agents-tui --no-remote     # local only
-rex-agents-tui --interval 3s   # fallback poll interval (default 5s)
-rex-agents-tui --no-icons      # plain glyphs for terminals without a Nerd Font
-rex-agents-tui --statusline    # print one summary line and exit
-```
-
-### Agent whitelist
-
-Built-in agent defaults are loaded first. Extend or override them in:
+The optimized binary is written to:
 
 ```text
-~/.config/agentsHud/settings.toml
+target/release/rex-agents-tui
 ```
 
-On the first launch, the app creates this file with the built-in whitelist. It never overwrites an existing settings file.
+## Run
+
+Start the UI directly:
+
+```bash
+./target/release/rex-agents-tui
+```
+
+Or install and run from a chosen directory:
+
+```bash
+cargo install --path .
+rex-agents-tui
+```
+
+### Command-line options
+
+- `--no-remote` — monitor only the local Rex server
+- `--interval <dur>` — fallback refresh interval, default `5s`
+- `--no-icons` — use plain text instead of Nerd Font icons
+- `--no-events` — disable event-stream watching and rely on the refresh interval
+- `--cli-only` — force the CLI fallback transport instead of direct IPC
 
 Example:
 
-```toml
-# key: process name or program_status app name
-# value: canonical agent name shown by the TUI
-[agents]
-my-agent = "myagent"
-codex = "custom-codex"
-```
-
-The settings file is optional; missing settings leave the built-in whitelist unchanged. Set `XDG_CONFIG_HOME` to use `$XDG_CONFIG_HOME/agentsHud/settings.toml` instead.
-
-### Keys
-
-| Key | Action |
-| --- | --- |
-| `j` / `k` / `↓` / `↑` | Move selection |
-| `g` / `G` | First / last agent |
-| `/` | Filter agents (live); `Enter` apply, `Esc` clear |
-| `Tab` / `Shift+Tab` (or `]` / `[`) | Cycle host filter (`All` → each host) |
-| `Enter` | Jump: `session.focus_block`, `open -a Rex`, then `session.select` |
-| `r` | Refresh all hosts now |
-| `Esc` | Clear filter |
-| `q` / `Ctrl+C` | Quit |
-
-### tmux integration
-
-Popup on a key, replacing the macOS global hotkey:
-
-```tmux
-bind-key a display-popup -E -w 80% -h 70% '/path/to/rex-agents-tui'
-```
-
-Status bar summary (update as often as `status-interval`):
-
-```tmux
-set -g status-interval 5
-set -g status-right '#(rex-agents-tui --statusline)'
-```
-
-### Rex integration
-
-Open as a Rex block/window:
-
 ```bash
-rex run --shell=none -- /path/to/rex-agents-tui
+rex-agents-tui --no-remote --no-icons
 ```
 
-Or bind an action in `init.lua`:
+## Keyboard shortcuts
 
-```lua
-rex.action{
-  name = "agent_tui",
-  run = function()
-    rex.exec.start({"rex", "run", "--shell=none", "--", "/path/to/rex-agents-tui"}, { detach = true })
-  end,
-}
-rex.bind("alt+cmd+a", "agent_tui")
-```
+- `j` / `k` — move selection down / up
+- `g` / `G` — jump to first / last agent
+- `/` — start filtering
+- `Enter` — jump to the selected agent
+- `Tab` / `Shift+Tab` — switch host tabs
+- `q` — quit
 
-## Jump behavior
+## Architecture
 
-- Local: `rex api call session.focus_block`, `open -a Rex` (macOS only), then `rex -C <Rex.app client> do session.select session_id=… window_id=…`.
-- Remote: same with `-S <host>` and an 8 s timeout; errors classify closed panes and timeouts.
-- If `session.select` fails with the Remote Control refusal, the notice line shows `Enable Remote Control in Rex Settings → General` (same as the macOS HUD).
-
-## 与 macOS 版的差异
-
-| macOS HUD | TUI |
-| --- | --- |
-| Menu bar counters + popover | Full-screen TUI / tmux popup |
-| Global shortcut `⌥⇧A` | tmux `bind-key` or Rex `rex.bind` |
-| Pinned floating panel | Not possible in a terminal |
-| Accessibility `AXRaise` | `open -a Rex` |
-| Settings view (shortcut config) | Dropped; keybinding lives in tmux/Rex config |
+- `src/ipc.rs` — direct Rex WebSocket IPC client
+- `src/cli.rs` — `rex` CLI fallback transport
+- `src/layout.rs` — terminal layout and rendering
+- `src/app.rs` — UI state machine
+- `src/runtime.rs` — single-threaded event loop
+- `src/input.rs` — terminal input parser
+- `src/domain.rs` — host and agent models
+- `src/resolve.rs` — agent resolution and sorting
+- `src/settings.rs` — settings loading and whitelist configuration
 
 ## Development
 
+Run the test suite:
+
 ```bash
-gofmt -l .        # should print nothing
-go vet ./...
-go test ./...
+cargo test
 ```
 
-Key files:
+Run the linter:
 
-- `internal/agents/collect.lua`: one-process per-host API fan-out (attaches/detaches each session).
-- `internal/agents/resolve.go`: whitelist, status priority, title parsing, sorting.
-- `internal/agents/jump.go`: focus/session.select and Rex.app client resolution.
-- `internal/agents/events.go`: `rex events --all --json` watcher with debounce.
-- `internal/ui/`: Bubble Tea model, lipgloss styles, list rendering.
+```bash
+cargo clippy --all-targets -- -D warnings
+```
+
+Build the optimized binary:
+
+```bash
+cargo build --release
+```
