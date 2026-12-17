@@ -103,3 +103,33 @@
 - Branch lookup now uses `git symbolic-ref --short HEAD`, which works on unborn branches such as `main`.
 - Project grouping no longer stays empty if the first agent has no branch but a later agent does.
 - Verified with `go test -count=1 ./...`, `go vet ./...`, and `go build ./...`.
+
+# Branch change summary
+
+- [x] Count working-tree changes with `git status --porcelain`.
+- [x] Show `±N` after the branch name when the project has changes.
+- [x] Show `clean` after the branch name when the project has no changes.
+- [x] Color dirty summaries with the warning style and clean summaries with the done style.
+- [x] Add regression coverage for unborn branches, change counts, and colored UI rendering.
+- [x] Run formatting, tests, vet, and build.
+
+## Review
+
+- `Agent.BranchChanges` records the number of changed working-tree entries for each agent.
+- Project grouping keeps the largest change count among agents in the same project.
+- Dirty projects render as `⎇ branch ±N` in warning color; clean projects render as `⎇ branch clean` in done color.
+- Verified with `go test -count=1 ./...`, `go vet ./...`, and `go build ./...`.
+
+# Git working tree status
+
+- [x] Read the Git branch and porcelain change count for each agent project directory.
+- [x] Show dirty and clean branch status on the project line.
+- [x] Add backend and UI regression coverage.
+- [x] Run formatting, tests, vet, and build.
+
+## Review
+
+- Git branch lookups now cache both the branch name and working-tree change count.
+- Project lines show `±N` for dirty repositories and `clean` for clean repositories.
+- The porcelain parser handles empty output without counting it as one change.
+- Verified with `gofmt -l .`, `go test ./...`, `go vet ./...`, and `go build ./...`.

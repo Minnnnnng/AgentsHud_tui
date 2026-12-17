@@ -349,7 +349,7 @@ func TestLoadAgentWhitelistRejectsInvalidSettings(t *testing.T) {
 	}
 }
 
-func TestGitBranchDetectsUnbornBranch(t *testing.T) {
+func TestGitStatusDetectsUnbornBranch(t *testing.T) {
 	dir := t.TempDir()
 	if out, err := exec.Command("git", "-C", dir, "init").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
@@ -358,7 +358,36 @@ func TestGitBranchDetectsUnbornBranch(t *testing.T) {
 		t.Fatalf("set unborn branch: %v\n%s", err, out)
 	}
 
-	if got := gitBranch(dir); got != "feature" {
-		t.Fatalf("gitBranch(unborn) = %q, want feature", got)
+	if got := readGitStatus(dir).branch; got != "feature" {
+		t.Fatalf("readGitStatus(unborn).branch = %q, want feature", got)
+	}
+}
+
+func TestCountPorcelainLines(t *testing.T) {
+	cases := map[string]int{
+		"":             0,
+		"\n":           0,
+		"M file\n":     1,
+		"M file\n?? x": 2,
+	}
+	for raw, want := range cases {
+		if got := countPorcelainLines(raw); got != want {
+			t.Errorf("countPorcelainLines(%q) = %d, want %d", raw, got, want)
+		}
+	}
+}
+
+func TestGitStatusCountsWorkingTreeChanges(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	path := filepath.Join(dir, "README.md")
+	if err := os.WriteFile(path, []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readGitStatus(dir).changes; got != 1 {
+		t.Fatalf("readGitStatus(dir).changes = %d, want 1", got)
 	}
 }

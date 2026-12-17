@@ -19,27 +19,28 @@ type Host struct {
 
 // Agent is one running coding agent found in a Rex terminal block.
 type Agent struct {
-	ID           string
-	HostID       string
-	HostLabel    string
-	Local        bool
-	SessionID    string
-	SessionLabel string
-	WindowID     string
-	WindowLabel  string
-	BlockID      string
-	BlockLabel   string
-	Project      string
-	Context      string
-	Branch       string
-	Agent        string
-	Title        string
-	State        string
-	Kind         string
-	Progress     *int
-	Msg          string
-	UpdatedAt    string
-	IsCurrent    bool
+	ID            string
+	HostID        string
+	HostLabel     string
+	Local         bool
+	SessionID     string
+	SessionLabel  string
+	WindowID      string
+	WindowLabel   string
+	BlockID       string
+	BlockLabel    string
+	Project       string
+	Context       string
+	Branch        string
+	BranchChanges int
+	Agent         string
+	Title         string
+	State         string
+	Kind          string
+	Progress      *int
+	Msg           string
+	UpdatedAt     string
+	IsCurrent     bool
 
 	// Sort keys from Rex traversal order.
 	prio             int

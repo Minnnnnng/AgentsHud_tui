@@ -26,15 +26,16 @@ const (
 )
 
 type item struct {
-	kind   int
-	text   string
-	detail string
-	status string
-	local  bool
-	icon   string
-	info   int
-	agent  agents.Agent
-	note   bool
+	kind    int
+	text    string
+	detail  string
+	status  string
+	local   bool
+	changes int
+	icon    string
+	info    int
+	agent   agents.Agent
+	note    bool
 }
 
 func filterAgents(hr *hostRuntime, query string) []agents.Agent {
@@ -196,9 +197,10 @@ func (m Model) buildItems(sel int) (items []item, totalAgents, selectedItem int)
 		}
 
 		type projectGroup struct {
-			project string
-			branch  string
-			agents  []agents.Agent
+			project       string
+			branch        string
+			branchChanges int
+			agents        []agents.Agent
 		}
 		type sessionGroup struct {
 			label     string
@@ -228,19 +230,22 @@ func (m Model) buildItems(sel int) (items []item, totalAgents, selectedItem int)
 			projectKey := a.Project
 			g := sg.byProject[projectKey]
 			if g == nil {
-				g = &projectGroup{project: a.Project, branch: a.Branch}
+				g = &projectGroup{project: a.Project, branch: a.Branch, branchChanges: a.BranchChanges}
 				sg.byProject[projectKey] = g
 				sg.projects = append(sg.projects, g)
 			}
 			if g.branch == "" {
 				g.branch = a.Branch
 			}
+			if a.BranchChanges > g.branchChanges {
+				g.branchChanges = a.BranchChanges
+			}
 			g.agents = append(g.agents, a)
 		}
 		for _, sg := range sessions {
 			items = append(items, item{kind: kindSession, text: sg.label})
 			for _, g := range sg.projects {
-				items = append(items, item{kind: kindProject, text: g.project, detail: g.branch})
+				items = append(items, item{kind: kindProject, text: g.project, detail: g.branch, changes: g.branchChanges})
 				for _, a := range g.agents {
 					it := item{kind: kindAgent, agent: a}
 					if (a.State == "blocked" || a.State == "error") && a.Msg != "" {
@@ -303,6 +308,11 @@ func (m Model) renderItem(it item, selected bool, width int) []string {
 		line := " " + m.styles.project.Render(withIcon(m.icons.folder, it.text))
 		if it.detail != "" {
 			line += " " + m.styles.muted.Render(withIcon(m.icons.branch, it.detail))
+			if it.changes > 0 {
+				line += " " + m.styles.warn.Render(fmt.Sprintf("±%d", it.changes))
+			} else {
+				line += " " + m.styles.done.Render("clean")
+			}
 		}
 		return []string{line}
 

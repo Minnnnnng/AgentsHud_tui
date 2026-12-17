@@ -134,7 +134,7 @@ var statePriority = map[string]int{
 // ResolveAgents turns raw block data into sorted Agent entries.
 func ResolveAgents(data collectOutput, host Host, whitelist map[string]string) []Agent {
 	var entries []Agent
-	branchCache := map[string]string{}
+	branchStatusCache := map[string]gitRepoStatus{}
 	for sIdx, sess := range data.Sessions {
 		sessionLabel := firstNonEmpty(sess.Label, sess.SessionID)
 		for wIdx, win := range sess.Windows {
@@ -163,39 +163,40 @@ func ResolveAgents(data collectOutput, host Host, whitelist map[string]string) [
 				if project == "" {
 					project = sessionLabel
 				}
-				branch, ok := branchCache[cwd]
+				branchStatus, ok := branchStatusCache[cwd]
 				if !ok {
-					branch = gitBranch(cwd)
-					branchCache[cwd] = branch
+					branchStatus = readGitStatus(cwd)
+					branchStatusCache[cwd] = branchStatus
 				}
 				title := resolveTitle(agentName, blk, status, project, host.Local, pid, whitelist)
 				isCurrent := host.Local && activeWindow && win.FocusedBlockID == blk.BlockID
 				entries = append(entries, Agent{
-					ID:           host.ID + "|" + sess.SessionID + "|" + blk.BlockID,
-					HostID:       host.ID,
-					HostLabel:    host.Label,
-					Local:        host.Local,
-					SessionID:    sess.SessionID,
-					SessionLabel: sessionLabel,
-					WindowID:     win.WindowID,
-					WindowLabel:  win.Label,
-					BlockID:      blk.BlockID,
-					BlockLabel:   blk.Label,
-					Project:      project,
-					Context:      windowContext,
-					Branch:       branch,
-					Agent:        agentName,
-					Title:        title,
-					State:        status.state,
-					Kind:         status.kind,
-					Progress:     status.progress,
-					Msg:          status.msg,
-					UpdatedAt:    status.updatedAt,
-					IsCurrent:    isCurrent,
-					prio:         priorityOf(status.state),
-					sIdx:         sIdx,
-					wIdx:         wIdx,
-					bIdx:         bIdx,
+					ID:            host.ID + "|" + sess.SessionID + "|" + blk.BlockID,
+					HostID:        host.ID,
+					HostLabel:     host.Label,
+					Local:         host.Local,
+					SessionID:     sess.SessionID,
+					SessionLabel:  sessionLabel,
+					WindowID:      win.WindowID,
+					WindowLabel:   win.Label,
+					BlockID:       blk.BlockID,
+					BlockLabel:    blk.Label,
+					Project:       project,
+					Context:       windowContext,
+					Branch:        branchStatus.branch,
+					BranchChanges: branchStatus.changes,
+					Agent:         agentName,
+					Title:         title,
+					State:         status.state,
+					Kind:          status.kind,
+					Progress:      status.progress,
+					Msg:           status.msg,
+					UpdatedAt:     status.updatedAt,
+					IsCurrent:     isCurrent,
+					prio:          priorityOf(status.state),
+					sIdx:          sIdx,
+					wIdx:          wIdx,
+					bIdx:          bIdx,
 				})
 			}
 		}
@@ -473,13 +474,33 @@ func formatStateDetail(state string, progress *int) string {
 	}
 }
 
-func gitBranch(cwd string) string {
+type gitRepoStatus struct {
+	branch  string
+	changes int
+}
+
+func readGitStatus(cwd string) gitRepoStatus {
 	if cwd == "" {
-		return ""
+		return gitRepoStatus{}
 	}
-	out, err := exec.Command("git", "-C", cwd, "symbolic-ref", "--short", "HEAD").Output()
+	branchOut, err := exec.Command("git", "-C", cwd, "symbolic-ref", "--short", "HEAD").Output()
 	if err != nil {
-		return ""
+		return gitRepoStatus{}
 	}
-	return strings.TrimSpace(string(out))
+	statusOut, err := exec.Command("git", "-C", cwd, "status", "--porcelain").Output()
+	if err != nil {
+		return gitRepoStatus{branch: strings.TrimSpace(string(branchOut))}
+	}
+	return gitRepoStatus{
+		branch:  strings.TrimSpace(string(branchOut)),
+		changes: countPorcelainLines(string(statusOut)),
+	}
+}
+
+func countPorcelainLines(raw string) int {
+	text := strings.TrimRight(raw, "\n")
+	if text == "" {
+		return 0
+	}
+	return len(strings.Split(text, "\n"))
 }

@@ -26,14 +26,14 @@ func testModel() Model {
 		{
 			ID: "local|s1|b1", HostID: "local", HostLabel: "laptop", Local: true,
 			SessionID: "s1", SessionLabel: "auth session", WindowID: "w1", BlockID: "b1",
-			Project: "api-server", Context: "auth", Branch: "main", Agent: "claude",
+			Project: "api-server", Context: "auth", Branch: "main", BranchChanges: 2, Agent: "claude",
 			Title: "review PR", State: "blocked", Kind: "permission",
 			Msg: "Allow git push?", IsCurrent: true,
 		},
 		{
 			ID: "local|s1|b2", HostID: "local", HostLabel: "laptop", Local: true,
 			SessionID: "s1", SessionLabel: "auth session", WindowID: "w1", BlockID: "b2",
-			Project: "api-server", Context: "auth", Branch: "main", Agent: "codex",
+			Project: "api-server", Context: "auth", Branch: "main", BranchChanges: 2, Agent: "codex",
 			Title: "write tests", State: "working", Progress: new(42),
 		},
 	}
@@ -41,7 +41,7 @@ func testModel() Model {
 		{
 			ID: "build-box|s2|b3", HostID: "build-box", HostLabel: "build-box",
 			SessionID: "s2", SessionLabel: "training session", WindowID: "w2", BlockID: "b3",
-			Project: "ml-worker", Branch: "release", Agent: "pi", Title: "train model", State: "done",
+			Project: "ml-worker", Branch: "release", BranchChanges: 0, Agent: "pi", Title: "train model", State: "done",
 		},
 	}
 	return m
@@ -314,12 +314,22 @@ func TestSessionLabelsUseMutedStyle(t *testing.T) {
 	}
 }
 
-func TestProjectLineShowsGitBranchWithoutSessionContext(t *testing.T) {
+func TestProjectLineShowsGitBranchChangesWithColor(t *testing.T) {
 	m := testModel().WithIcons(false)
 	out := stripANSI(m.View().Content)
+	raw := m.View().Content
 
-	if !strings.Contains(out, "▸ api-server ⎇ main") {
-		t.Errorf("project line missing folder and branch:\n%s", out)
+	if !strings.Contains(out, "▸ api-server ⎇ main ±2") {
+		t.Errorf("dirty project line missing branch changes:\n%s", out)
+	}
+	if !strings.Contains(out, "▸ ml-worker ⎇ release clean") {
+		t.Errorf("clean project line missing branch status:\n%s", out)
+	}
+	if !strings.Contains(raw, m.styles.warn.Render("±2")) {
+		t.Error("branch changes should use the warning color")
+	}
+	if !strings.Contains(raw, m.styles.done.Render("clean")) {
+		t.Error("clean branch status should use the done color")
 	}
 	if strings.Contains(out, "api-server  ·  auth") || strings.Contains(out, "api-server · auth session") {
 		t.Errorf("project line still shows session/context:\n%s", out)
