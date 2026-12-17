@@ -55,11 +55,14 @@ fn parse(bytes: &[u8], search_input_focused: bool) -> Option<(Key, String, usize
         0x0d | 0x0a => Some((Key::Confirm, String::new(), 1)),
         0x7f | 0x08 => Some((Key::Backspace, String::new(), 1)),
         0x15 => Some((Key::Clear, String::new(), 1)),
-        0x09 => Some((Key::NextHost, String::new(), 1)),
+        0x09 => Some((Key::NextBoardPage, String::new(), 1)),
         b'j' => Some((Key::Down, String::new(), 1)),
         b'k' => Some((Key::Up, String::new(), 1)),
+        b'h' => Some((Key::Left, String::new(), 1)),
+        b'l' => Some((Key::Right, String::new(), 1)),
         b'g' => Some((Key::First, String::new(), 1)),
         b'G' => Some((Key::Last, String::new(), 1)),
+        b'v' => Some((Key::ToggleView, String::new(), 1)),
         b'/' => Some((Key::EnterFilter, String::new(), 1)),
         b']' => Some((Key::NextHost, String::new(), 1)),
         b'[' => Some((Key::PrevHost, String::new(), 1)),
@@ -77,10 +80,10 @@ fn parse_search_input(bytes: &[u8]) -> Option<(Key, String, usize)> {
         0x0d | 0x0a => Some((Key::Confirm, String::new(), 1)),
         0x7f | 0x08 => Some((Key::Backspace, String::new(), 1)),
         0x15 => Some((Key::Clear, String::new(), 1)),
-        0x09 => Some((Key::NextHost, String::new(), 1)),
+        0x09 => Some((Key::NextBoardPage, String::new(), 1)),
         0x1b => parse_escape(bytes).map(|(key, text, consumed)| {
-            let key = if key == Key::PrevHost {
-                Key::PrevHost
+            let key = if key == Key::PrevBoardPage {
+                Key::PrevBoardPage
             } else {
                 Key::Text
             };
@@ -110,7 +113,7 @@ fn parse_escape(bytes: &[u8]) -> Option<(Key, String, usize)> {
             match byte {
                 b'A' => return Some((Key::Up, String::new(), idx + 1)),
                 b'B' => return Some((Key::Down, String::new(), idx + 1)),
-                b'Z' => return Some((Key::PrevHost, String::new(), idx + 1)),
+                b'Z' => return Some((Key::PrevBoardPage, String::new(), idx + 1)),
                 _ => return Some((Key::Text, String::new(), idx + 1)),
             }
         }
@@ -192,10 +195,10 @@ mod tests {
     fn search_input_mode_keeps_host_switch_keys() {
         let mut parser = InputParser::new();
         let tab = parser.feed(&[0x09], true);
-        assert_eq!(tab, vec![(Key::NextHost, String::new())]);
+        assert_eq!(tab, vec![(Key::NextBoardPage, String::new())]);
 
         let shift_tab = parser.feed(b"\x1b[Z", true);
-        assert_eq!(shift_tab, vec![(Key::PrevHost, String::new())]);
+        assert_eq!(shift_tab, vec![(Key::PrevBoardPage, String::new())]);
     }
 
     #[test]

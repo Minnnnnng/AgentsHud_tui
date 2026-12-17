@@ -82,6 +82,22 @@ Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
            └── Agent Card (3 行，Blocked/Error 且有 msg 时 4 行)
 ```
 
+### 2.4 Board 视图
+- `v` 在列表与 Board 之间切换，默认仍为列表视图。
+- Board 为只读展示，不提供拖拽或状态修改。
+- 状态列固定为：
+  1. `Working`：`working` + `blocked`
+  2. `Other`：`error` + `unknown`
+  3. `Done`
+  4. `Idle`
+- 每列内部按项目文件夹分组，不使用左侧竖线引导。
+- 卡片固定包含：
+  - 智能体 icon + 名称
+  - 文件夹名
+  - 标题，最多两行
+- 宽屏展示四列；窄屏单列分页，`Tab` / `Shift+Tab` 翻页。
+- Board 模式下 `Tab` / `Shift+Tab` 不再切换 host；`[` / `]` 继续用于 host 切换。
+
 ---
 
 ## 3. 系统架构与技术选型 (Architecture)

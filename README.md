@@ -9,6 +9,7 @@ This branch contains the native Rust implementation with direct local Rex IPC su
 - Single-process, single-threaded terminal UI
 - Direct local Rex Unix-socket IPC with automatic CLI fallback
 - Host, session, project, and agent grouping
+- Read-only list and board views
 - Real-time filtering and host tabs
 - Jump to the selected agent's Rex pane
 - Optional Nerd Font icons or plain text mode
@@ -64,6 +65,17 @@ rex-agents-tui --no-remote --no-icons
 ```
 
 ## Keyboard shortcuts
+
+### Board
+
+- `v` — toggle board / list view
+- `j` / `k` — move within the current board lane
+- `h` / `l` — move between board lanes
+- `Tab` / `Shift+Tab` — page board lanes in narrow mode
+- `[` / `]` — switch host
+- `/` — search
+- `Enter` — jump to the selected agent
+- `q` — quit
 
 ### List
 

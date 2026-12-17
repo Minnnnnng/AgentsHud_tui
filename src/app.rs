@@ -54,6 +54,11 @@ pub enum Key {
     ExitFilter,
     NextHost,
     PrevHost,
+    NextBoardPage,
+    PrevBoardPage,
+    Left,
+    Right,
+    ToggleView,
     Refresh,
     Jump,
     Quit,
@@ -66,6 +71,60 @@ pub enum SearchFocus {
     Results,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ViewMode {
+    List,
+    Board,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoardLane {
+    Working,
+    Other,
+    Done,
+    Idle,
+}
+
+impl BoardLane {
+    pub const COUNT: usize = 4;
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Working => 0,
+            Self::Other => 1,
+            Self::Done => 2,
+            Self::Idle => 3,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index % Self::COUNT {
+            0 => Self::Working,
+            1 => Self::Other,
+            2 => Self::Done,
+            _ => Self::Idle,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Working => "WORKING",
+            Self::Other => "OTHER",
+            Self::Done => "DONE",
+            Self::Idle => "IDLE",
+        }
+    }
+
+    pub fn contains(self, state: AgentState) -> bool {
+        match self {
+            Self::Working => matches!(state, AgentState::Working | AgentState::Blocked),
+            Self::Other => matches!(state, AgentState::Error | AgentState::Unknown),
+            Self::Done => state == AgentState::Done,
+            Self::Idle => state == AgentState::Idle,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct App {
     pub hosts: Vec<HostRuntime>,
@@ -73,6 +132,8 @@ pub struct App {
     pub query: String,
     pub search_focus: Option<SearchFocus>,
     pub host_tab: isize,
+    pub view_mode: ViewMode,
+    pub board_lane: BoardLane,
     pub icons: bool,
     pub notice: Option<String>,
     pub notice_warn: bool,
@@ -94,6 +155,8 @@ impl App {
             query: String::new(),
             search_focus: None,
             host_tab: -1,
+            view_mode: ViewMode::List,
+            board_lane: BoardLane::Working,
             icons,
             notice: None,
             notice_warn: false,
@@ -122,8 +185,61 @@ impl App {
             .collect()
     }
 
+    pub fn active_agents(&self) -> Vec<Agent> {
+        match self.view_mode {
+            ViewMode::List => self.visible_agents(),
+            ViewMode::Board => self.board_lane_agents(),
+        }
+    }
+
+    pub fn board_lane_agents(&self) -> Vec<Agent> {
+        let query = self.query.trim().to_ascii_lowercase();
+        let mut groups: Vec<(String, Vec<Agent>)> = Vec::new();
+        for agent in self
+            .hosts
+            .iter()
+            .filter(|runtime| {
+                self.host_tab < 0
+                    || self.host_tab as usize == self.host_index(runtime.host.id.as_str())
+            })
+            .flat_map(|runtime| runtime.agents.iter())
+            .filter(|agent| self.board_lane.contains(agent.state))
+            .filter(|agent| query.is_empty() || agent.search_key.contains(query.as_str()))
+        {
+            let project = if agent.project.is_empty() {
+                "unknown".to_string()
+            } else {
+                agent.project.clone()
+            };
+            if let Some(group) = groups.iter_mut().find(|(name, _)| *name == project) {
+                group.1.push(agent.clone());
+            } else {
+                groups.push((project, vec![agent.clone()]));
+            }
+        }
+        groups.into_iter().flat_map(|(_, agents)| agents).collect()
+    }
+
     pub fn selected_agent(&self) -> Option<Agent> {
-        self.visible_agents().into_iter().nth(self.selected)
+        self.active_agents().into_iter().nth(self.selected)
+    }
+
+    pub fn toggle_view_mode(&mut self) {
+        self.view_mode = match self.view_mode {
+            ViewMode::List => ViewMode::Board,
+            ViewMode::Board => ViewMode::List,
+        };
+        self.selected = 0;
+        self.dirty = true;
+    }
+
+    pub fn cycle_board_lane(&mut self, direction: isize) {
+        let current = self.board_lane.index() as isize;
+        self.board_lane = BoardLane::from_index(
+            (current + direction).rem_euclid(BoardLane::COUNT as isize) as usize,
+        );
+        self.selected = 0;
+        self.dirty = true;
     }
 
     pub fn search_input_focused(&self) -> bool {
@@ -191,6 +307,11 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: Key, text: &str) {
+        if key == Key::ToggleView {
+            self.toggle_view_mode();
+            return;
+        }
+
         match (self.search_focus, key) {
             (_, Key::Quit) => self.quit = true,
             (Some(SearchFocus::Input), Key::ExitFilter) => self.exit_search(),
@@ -207,6 +328,20 @@ impl App {
                     self.query.clear();
                     self.selected = 0;
                     self.dirty = true;
+                }
+            }
+            (Some(SearchFocus::Input), Key::NextBoardPage) => {
+                if self.view_mode == ViewMode::Board {
+                    self.cycle_board_lane(1);
+                } else {
+                    self.cycle_host(1);
+                }
+            }
+            (Some(SearchFocus::Input), Key::PrevBoardPage) => {
+                if self.view_mode == ViewMode::Board {
+                    self.cycle_board_lane(-1);
+                } else {
+                    self.cycle_host(-1);
                 }
             }
             (Some(SearchFocus::Input), Key::NextHost) => self.cycle_host(1),
@@ -230,7 +365,7 @@ impl App {
                 }
             }
             (Some(SearchFocus::Results), Key::Down) => {
-                let max = self.visible_agents().len().saturating_sub(1);
+                let max = self.active_agents().len().saturating_sub(1);
                 if self.selected < max {
                     self.selected += 1;
                     self.dirty = true;
@@ -243,10 +378,24 @@ impl App {
                 }
             }
             (Some(SearchFocus::Results), Key::Last) => {
-                let last = self.visible_agents().len().saturating_sub(1);
+                let last = self.active_agents().len().saturating_sub(1);
                 if self.selected != last {
                     self.selected = last;
                     self.dirty = true;
+                }
+            }
+            (Some(SearchFocus::Results), Key::NextBoardPage) => {
+                if self.view_mode == ViewMode::Board {
+                    self.cycle_board_lane(1);
+                } else {
+                    self.cycle_host(1);
+                }
+            }
+            (Some(SearchFocus::Results), Key::PrevBoardPage) => {
+                if self.view_mode == ViewMode::Board {
+                    self.cycle_board_lane(-1);
+                } else {
+                    self.cycle_host(-1);
                 }
             }
             (Some(SearchFocus::Results), Key::NextHost) => self.cycle_host(1),
@@ -262,7 +411,7 @@ impl App {
                 }
             }
             (None, Key::Down) => {
-                let max = self.visible_agents().len().saturating_sub(1);
+                let max = self.active_agents().len().saturating_sub(1);
                 if self.selected < max {
                     self.selected += 1;
                     self.dirty = true;
@@ -275,7 +424,7 @@ impl App {
                 }
             }
             (None, Key::Last) => {
-                let last = self.visible_agents().len().saturating_sub(1);
+                let last = self.active_agents().len().saturating_sub(1);
                 if self.selected != last {
                     self.selected = last;
                     self.dirty = true;
@@ -290,6 +439,30 @@ impl App {
                     self.query.clear();
                     self.selected = 0;
                     self.dirty = true;
+                }
+            }
+            (None, Key::NextBoardPage) => {
+                if self.view_mode == ViewMode::Board {
+                    self.cycle_board_lane(1);
+                } else {
+                    self.cycle_host(1);
+                }
+            }
+            (None, Key::PrevBoardPage) => {
+                if self.view_mode == ViewMode::Board {
+                    self.cycle_board_lane(-1);
+                } else {
+                    self.cycle_host(-1);
+                }
+            }
+            (None, Key::Left) => {
+                if self.view_mode == ViewMode::Board {
+                    self.cycle_board_lane(-1);
+                }
+            }
+            (None, Key::Right) => {
+                if self.view_mode == ViewMode::Board {
+                    self.cycle_board_lane(1);
                 }
             }
             (None, Key::NextHost) => self.cycle_host(1),
@@ -311,7 +484,7 @@ impl App {
             self.exit_search();
             return;
         }
-        if self.visible_agents().is_empty() {
+        if self.active_agents().is_empty() {
             self.selected = 0;
             return;
         }
@@ -354,7 +527,7 @@ impl App {
     }
 
     pub fn clamp_selection(&mut self) {
-        let len = self.visible_agents().len();
+        let len = self.active_agents().len();
         if self.selected >= len {
             let new = len.saturating_sub(1);
             if new != self.selected {
@@ -365,7 +538,7 @@ impl App {
     }
 
     fn reconcile_selection(&mut self, preferred_id: Option<&str>) {
-        let len = self.visible_agents().len();
+        let len = self.active_agents().len();
         if len == 0 {
             self.selected = 0;
             if self.search_results_focused() && !self.query.trim().is_empty() {
@@ -376,11 +549,7 @@ impl App {
         }
 
         if let Some(id) = preferred_id {
-            if let Some(index) = self
-                .visible_agents()
-                .iter()
-                .position(|agent| agent.id == id)
-            {
+            if let Some(index) = self.active_agents().iter().position(|agent| agent.id == id) {
                 if self.selected != index {
                     self.selected = index;
                     self.dirty = true;
@@ -901,6 +1070,104 @@ mod tests {
         assert_eq!(
             app.selected_agent().map(|agent| agent.id),
             Some("second".into())
+        );
+    }
+
+    #[test]
+    fn board_mode_uses_tab_for_lanes_and_brackets_for_hosts() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        runtime.agents = vec![agent_with_state("working", AgentState::Working)];
+        let mut app = App::new(vec![runtime], true);
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::ToggleView, "");
+        assert_eq!(app.view_mode, ViewMode::Board);
+        assert_eq!(app.board_lane, BoardLane::Working);
+
+        app.handle_key(Key::NextBoardPage, "");
+        assert_eq!(app.board_lane, BoardLane::Other);
+        app.handle_key(Key::PrevBoardPage, "");
+        assert_eq!(app.board_lane, BoardLane::Working);
+        app.handle_key(Key::Right, "");
+        assert_eq!(app.board_lane, BoardLane::Other);
+        app.handle_key(Key::Left, "");
+        assert_eq!(app.board_lane, BoardLane::Working);
+
+        app.handle_key(Key::NextHost, "");
+        assert_eq!(app.host_tab, 0);
+        assert!(app.take_dirty());
+    }
+
+    #[test]
+    fn board_working_lane_contains_blocked_and_working_agents() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        runtime.agents = vec![
+            agent_with_state("blocked", AgentState::Blocked),
+            agent_with_state("working", AgentState::Working),
+            agent_with_state("idle", AgentState::Idle),
+        ];
+        let mut app = App::new(vec![runtime], true);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+
+        let ids = app
+            .board_lane_agents()
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(ids, vec!["blocked".to_string(), "working".to_string()]);
+    }
+
+    #[test]
+    fn board_other_lane_contains_error_and_unknown_agents() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        runtime.agents = vec![
+            agent_with_state("error", AgentState::Error),
+            agent_with_state("unknown", AgentState::Unknown),
+            agent_with_state("working", AgentState::Working),
+        ];
+        let mut app = App::new(vec![runtime], true);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Other;
+
+        let ids = app
+            .board_lane_agents()
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect::<Vec<_>>();
+
+        assert_eq!(ids, vec!["error".to_string(), "unknown".to_string()]);
+    }
+
+    #[test]
+    fn board_selection_moves_within_the_current_lane() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        runtime.agents = vec![
+            agent_with_state("blocked", AgentState::Blocked),
+            agent_with_state("working", AgentState::Working),
+        ];
+        let mut app = App::new(vec![runtime], true);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("blocked".into())
+        );
+        app.handle_key(Key::Down, "");
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("working".into())
+        );
+        app.handle_key(Key::Up, "");
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("blocked".into())
         );
     }
 }

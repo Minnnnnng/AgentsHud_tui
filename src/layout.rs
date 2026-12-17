@@ -1,11 +1,315 @@
-use crate::app::{App, HostRuntime};
+use crate::app::{App, BoardLane, HostRuntime, ViewMode};
 use crate::domain::{Agent, AgentState, HostStatus};
 use unicode_width::UnicodeWidthChar;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const CARD_BORDER_COLOR: &str = "\x1b[38;5;240m";
 
+const BOARD_CARD_WIDTH: usize = 30;
+const BOARD_COLUMN_GAP: usize = 2;
+const BOARD_WIDE_WIDTH: usize =
+    BOARD_CARD_WIDTH * BoardLane::COUNT + BOARD_COLUMN_GAP * (BoardLane::COUNT - 1);
+
+struct BoardProject<'a> {
+    project: String,
+    changes: usize,
+    agents: Vec<&'a Agent>,
+}
+
+struct BoardLaneData<'a> {
+    lane: BoardLane,
+    projects: Vec<BoardProject<'a>>,
+}
+
+fn board_lanes<'a>(agents: &'a [Agent]) -> Vec<BoardLaneData<'a>> {
+    let mut lanes = Vec::new();
+    for lane in [
+        BoardLane::Working,
+        BoardLane::Other,
+        BoardLane::Done,
+        BoardLane::Idle,
+    ] {
+        let mut projects: Vec<BoardProject<'_>> = Vec::new();
+        for agent in agents.iter().filter(|agent| lane.contains(agent.state)) {
+            let project = if agent.project.is_empty() {
+                "unknown".to_string()
+            } else {
+                agent.project.clone()
+            };
+            let changes = agent.branch_changes;
+            if let Some(group) = projects.iter_mut().find(|group| group.project == project) {
+                group.changes = group.changes.max(changes);
+                group.agents.push(agent);
+            } else {
+                projects.push(BoardProject {
+                    project,
+                    changes,
+                    agents: vec![agent],
+                });
+            }
+        }
+        lanes.push(BoardLaneData { lane, projects });
+    }
+    lanes
+}
+
+fn board_lane_header(lane: BoardLane, count: usize) -> String {
+    styled(
+        &format!("{} {}", lane.label(), count),
+        if lane == BoardLane::Working {
+            "\x1b[38;5;39m\x1b[1m"
+        } else if lane == BoardLane::Other {
+            "\x1b[38;5;203m\x1b[1m"
+        } else if lane == BoardLane::Done {
+            "\x1b[38;5;42m"
+        } else {
+            "\x1b[38;5;245m"
+        },
+    )
+}
+
+fn board_project_header(app: &App, project: &str, changes: usize, width: usize) -> String {
+    let icon = if app.icons { "\u{f07c}" } else { ">" };
+    let mut text = format!(
+        "{} {}",
+        styled(icon, "\x1b[38;5;220m"),
+        styled(project, "\x1b[1m")
+    );
+    if changes > 0 {
+        let marker = styled(&format!("±{}", changes), "\x1b[38;5;214m");
+        if visible_width(&text) + 1 + visible_width(&marker) <= width {
+            text = format!("{} {}", text, marker);
+        }
+    }
+    truncate_line(&text, width)
+}
+
+fn board_state_marker(agent: &Agent) -> String {
+    match agent.state {
+        AgentState::Blocked => styled("BLK", "\x1b[38;5;214m\x1b[1m"),
+        AgentState::Error => styled("ERR", "\x1b[38;5;203m\x1b[1m"),
+        AgentState::Done => styled("DONE", "\x1b[38;5;42m"),
+        AgentState::Working => match agent.progress {
+            Some(progress) => styled(&format!("{}%", progress), "\x1b[38;5;39m\x1b[1m"),
+            None => styled("WORK", "\x1b[38;5;39m\x1b[1m"),
+        },
+        AgentState::Idle => styled("IDLE", "\x1b[38;5;245m"),
+        AgentState::Unknown => styled("UNK", "\x1b[38;5;240m"),
+    }
+}
+
+fn board_title_lines(title: &str, width: usize) -> (String, String) {
+    if visible_width(title) <= width {
+        return (title.to_string(), String::new());
+    }
+
+    let mut first = String::new();
+    let mut second = String::new();
+    let mut visible = 0;
+    let mut on_first = true;
+
+    for ch in title.chars() {
+        let ch_width = ch.width().unwrap_or(0);
+        if visible + ch_width > width {
+            if on_first {
+                on_first = false;
+                visible = 0;
+            } else {
+                break;
+            }
+        }
+        if on_first {
+            first.push(ch);
+        } else {
+            second.push(ch);
+        }
+        visible += ch_width;
+    }
+
+    if visible_width(&second) > width {
+        second = truncate_title(&second, width);
+    }
+    (first, second)
+}
+
+fn board_card(app: &App, agent: &Agent, selected: bool) -> Vec<String> {
+    let inner_width = BOARD_CARD_WIDTH.saturating_sub(5);
+    let icon = agent_icon(app, &agent.agent);
+    let name = display_agent(&agent.agent);
+    let header_left = styled(&format!("{} {}", icon, name), "\x1b[1m");
+    let header_right = board_state_marker(agent);
+    let header = two_column(&header_left, &header_right, inner_width);
+
+    let project_icon = if app.icons { "\u{f07c}" } else { ">" };
+    let mut project = format!(
+        "{} {}",
+        styled(project_icon, "\x1b[38;5;220m"),
+        styled(
+            &if agent.project.is_empty() {
+                "unknown".to_string()
+            } else {
+                agent.project.clone()
+            },
+            "\x1b[1m"
+        )
+    );
+    if agent.branch_changes > 0 {
+        let marker = styled(&format!("±{}", agent.branch_changes), "\x1b[38;5;214m");
+        if visible_width(&project) + 1 + visible_width(&marker) <= inner_width {
+            project = format!("{} {}", project, marker);
+        }
+    }
+    let (title1, title2) = board_title_lines(&agent.title, inner_width);
+
+    let border = if selected {
+        "\x1b[1;38;5;39m"
+    } else {
+        match agent.state {
+            AgentState::Blocked => "\x1b[38;5;214m",
+            AgentState::Error => "\x1b[38;5;203m",
+            AgentState::Done => "\x1b[38;5;42m",
+            AgentState::Idle | AgentState::Unknown => "\x1b[38;5;245m",
+            AgentState::Working => "\x1b[38;5;39m",
+        }
+    };
+
+    let top = styled(&format!("╭{}╮", "─".repeat(inner_width + 2)), border);
+    let bottom = styled(&format!("╰{}╯", "─".repeat(inner_width + 2)), border);
+    let side = styled("│", border);
+
+    vec![
+        format!(" {}", top),
+        format!(" {} {} {}", side, pad_to_width(&header, inner_width), side),
+        format!(" {} {} {}", side, pad_to_width(&project, inner_width), side),
+        format!(" {} {} {}", side, pad_to_width(&title1, inner_width), side),
+        format!(" {} {} {}", side, pad_to_width(&title2, inner_width), side),
+        format!(" {}", bottom),
+    ]
+}
+
+fn board_column(
+    app: &App,
+    lane_data: &BoardLaneData<'_>,
+    selected_agent: Option<&Agent>,
+) -> (Vec<String>, Option<usize>) {
+    let mut lines = Vec::new();
+    let count = lane_data
+        .projects
+        .iter()
+        .map(|project| project.agents.len())
+        .sum();
+    lines.push(board_lane_header(lane_data.lane, count));
+
+    let mut selected_line = None;
+    for project in &lane_data.projects {
+        lines.push(String::new());
+        lines.push(board_project_header(
+            app,
+            &project.project,
+            project.changes,
+            BOARD_CARD_WIDTH,
+        ));
+        for agent in &project.agents {
+            let selected = selected_agent
+                .map(|selected| selected.id == agent.id)
+                .unwrap_or(false);
+            if selected {
+                selected_line = Some(lines.len());
+            }
+            lines.extend(board_card(app, agent, selected));
+        }
+    }
+    if count == 0 {
+        lines.push(String::new());
+        lines.push(styled("No agents", "\x1b[38;5;245m"));
+    }
+    (lines, selected_line)
+}
+
+fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
+    let agents = app.visible_agents();
+    let lanes = board_lanes(&agents);
+    let selected_agent = app.selected_agent();
+    let wide = width >= BOARD_WIDE_WIDTH;
+
+    let visible_lanes: Vec<&BoardLaneData<'_>> = if wide {
+        lanes.iter().collect()
+    } else {
+        vec![lanes
+            .iter()
+            .find(|lane| lane.lane == app.board_lane)
+            .expect("board lanes are complete")]
+    };
+
+    let mut columns = Vec::new();
+    let mut selected_line = None;
+    for lane_data in visible_lanes {
+        let selected_in_lane = if lane_data.lane == app.board_lane {
+            selected_agent.as_ref()
+        } else {
+            None
+        };
+        let (lines, line) = board_column(app, lane_data, selected_in_lane);
+        if line.is_some() {
+            selected_line = line;
+        }
+        columns.push(lines);
+    }
+
+    let max_rows = columns.iter().map(Vec::len).max().unwrap_or(0);
+    let mut body = Vec::with_capacity(max_rows);
+    for row in 0..max_rows {
+        let mut line = String::new();
+        for (idx, column) in columns.iter().enumerate() {
+            if idx > 0 {
+                line.push_str(&" ".repeat(BOARD_COLUMN_GAP));
+            }
+            if let Some(content) = column.get(row) {
+                line.push_str(&pad_to_width(content, BOARD_CARD_WIDTH));
+            } else {
+                line.push_str(&" ".repeat(BOARD_CARD_WIDTH));
+            }
+        }
+        body.push(line);
+    }
+
+    let mut header = header_lines(app, width);
+    if !wide {
+        let page = app.board_lane.index() + 1;
+        let indicator = styled(
+            &format!("BOARD  {}/{}", page, BoardLane::COUNT),
+            "\x1b[38;5;245m",
+        );
+        header[1] = format!(" {}", indicator);
+    }
+    let footer = footer_lines(app);
+    let available = height.saturating_sub(header.len() + footer.len());
+    let start = match selected_line {
+        Some(selected) if available > 0 && selected >= available => selected + 1 - available,
+        _ => 0,
+    };
+    let visible_body = body
+        .iter()
+        .skip(start)
+        .take(available)
+        .map(|line| truncate_line(line, width))
+        .collect::<Vec<_>>();
+    header.extend(visible_body);
+    while header.len() + footer.len() < height {
+        header.push(String::new());
+    }
+    for line in footer {
+        header.push(truncate_line(&line, width));
+    }
+    header.truncate(height);
+    (header, selected_line.unwrap_or(0))
+}
+
 pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
+    if app.view_mode == ViewMode::Board {
+        return render_board(app, width, height);
+    }
+
     let width = width.max(20);
     let height = height.max(6);
     let selected_agent = app.selected_agent();
@@ -239,6 +543,33 @@ fn search_box_lines(app: &App, width: usize) -> Vec<String> {
 }
 
 fn tabs_line(app: &App) -> String {
+    if app.view_mode == ViewMode::Board {
+        let lanes = [
+            BoardLane::Working,
+            BoardLane::Other,
+            BoardLane::Done,
+            BoardLane::Idle,
+        ];
+        let mut tabs = Vec::new();
+        for lane in lanes {
+            let label = match lane {
+                BoardLane::Working => "Working",
+                BoardLane::Other => "Other",
+                BoardLane::Done => "Done",
+                BoardLane::Idle => "Idle",
+            };
+            if lane == app.board_lane {
+                tabs.push(styled(
+                    &format!(" {} ", label),
+                    "\x1b[48;5;231m\x1b[38;5;16m\x1b[1m",
+                ));
+            } else {
+                tabs.push(styled(&format!(" {} ", label), "\x1b[38;5;245m"));
+            }
+        }
+        return tabs.join(" ");
+    }
+
     if app.hosts.is_empty() {
         return styled("All", "\x1b[48;5;231m\x1b[38;5;16m\x1b[1m");
     }
@@ -298,7 +629,64 @@ fn footer_lines(app: &App) -> Vec<String> {
     }
     let key = |text: &str| styled(text, "\x1b[38;5;231m");
     let gray = |text: &str| styled(text, "\x1b[38;5;245m");
-    let shortcuts = if app.search_input_focused() && app.search_has_no_results() {
+
+    let shortcuts = if app.view_mode == ViewMode::Board {
+        if app.search_input_focused() && app.search_has_no_results() {
+            format!(
+                "{} {} · {} {} · {} {}",
+                key("esc"),
+                gray("exit"),
+                key("ctrl-u"),
+                gray("clear"),
+                key("tab"),
+                gray("lane")
+            )
+        } else if app.search_input_focused() {
+            format!(
+                "{} {} · {} {} · {} {} · {} {}",
+                key("enter"),
+                gray("search"),
+                key("esc"),
+                gray("exit"),
+                key("ctrl-u"),
+                gray("clear"),
+                key("tab"),
+                gray("lane")
+            )
+        } else if app.search_results_focused() {
+            format!(
+                "{} {} · {} {} · {} {} · {} {} · {} {} · {} {}",
+                key("j/k"),
+                gray("move"),
+                key("enter"),
+                gray("jump"),
+                key("h/l"),
+                gray("lane"),
+                key("/"),
+                gray("search"),
+                key("esc"),
+                gray("exit"),
+                key("v"),
+                gray("list")
+            )
+        } else {
+            format!(
+                "{} {} · {} {} · {} {} · {} {} · {} {} · {} {}",
+                key("j/k"),
+                gray("move"),
+                key("h/l"),
+                gray("lane"),
+                key("enter"),
+                gray("jump"),
+                key("/"),
+                gray("filter"),
+                key("v"),
+                gray("list"),
+                key("q"),
+                gray("quit")
+            )
+        }
+    } else if app.search_input_focused() && app.search_has_no_results() {
         format!(
             "{} {} · {} {} · {} {}",
             key("esc"),
@@ -1391,6 +1779,117 @@ mod card_layout_tests {
             second.contains("custom title"),
             "second line missing title: {:?}",
             second
+        );
+    }
+}
+
+#[cfg(test)]
+mod board_layout_tests {
+    use super::*;
+    use crate::app::{App, BoardLane, HostRuntime, ViewMode};
+    use crate::domain::{AgentState, Host};
+
+    fn plain(line: &str) -> String {
+        let mut out = String::new();
+        let mut in_escape = false;
+        for ch in line.chars() {
+            if in_escape {
+                if ch == 'm' {
+                    in_escape = false;
+                }
+                continue;
+            }
+            if ch == '\x1b' {
+                in_escape = true;
+                continue;
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    fn board_agent(title: &str, state: AgentState) -> crate::domain::Agent {
+        let mut agent = crate::layout::tests::test_agent(title);
+        agent.state = state;
+        agent
+    }
+
+    #[test]
+    fn board_wide_layout_shows_all_lanes() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![
+            board_agent("working card", AgentState::Working),
+            board_agent("blocked card", AgentState::Blocked),
+            board_agent("error card", AgentState::Error),
+            board_agent("done card", AgentState::Done),
+            board_agent("idle card", AgentState::Idle),
+        ];
+        let mut app = App::new(vec![runtime], true);
+        app.view_mode = ViewMode::Board;
+
+        let (lines, _) = render(&app, BOARD_WIDE_WIDTH, 40);
+        let rendered = lines
+            .iter()
+            .map(|line| plain(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        for lane in ["WORKING", "OTHER", "DONE", "IDLE"] {
+            assert!(
+                rendered.contains(lane),
+                "wide board should include lane {lane}: {rendered:?}"
+            );
+        }
+        assert!(rendered.contains("working card"));
+        assert!(rendered.contains("blocked card"));
+        assert!(rendered.contains("error card"));
+        assert!(rendered.contains("done card"));
+        assert!(rendered.contains("idle card"));
+    }
+
+    #[test]
+    fn board_narrow_layout_shows_one_lane_and_page_indicator() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![board_agent("working card", AgentState::Working)];
+        let mut app = App::new(vec![runtime], true);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+
+        let (lines, _) = render(&app, BOARD_WIDE_WIDTH - 1, 40);
+        let rendered = lines
+            .iter()
+            .map(|line| plain(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(rendered.contains("BOARD  1/4"));
+        assert!(rendered.contains("WORKING"));
+        assert!(rendered.contains("working card"));
+        assert!(!rendered.contains("IDLE 1"));
+    }
+
+    #[test]
+    fn board_titles_are_wrapped_to_two_lines() {
+        let title = "Add board view and navigation for the TUI";
+        let (first, second) = board_title_lines(title, 25);
+
+        assert!(visible_width(&first) <= 25);
+        assert!(visible_width(&second) <= 25);
+        assert!(first.starts_with("Add board view and"));
+        assert!(second.contains("for the TUI"));
+    }
+
+    #[test]
+    fn board_project_header_keeps_change_count_when_width_allows() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![board_agent("working card", AgentState::Working)];
+        runtime.agents[0].branch_changes = 3;
+        let app = App::new(vec![runtime], true);
+        let header = board_project_header(&app, "AgentsHud_tui", 3, BOARD_CARD_WIDTH);
+
+        assert!(
+            header.contains("±3"),
+            "project header should include change count: {header:?}"
         );
     }
 }
