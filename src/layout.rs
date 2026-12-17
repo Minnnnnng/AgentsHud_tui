@@ -1,5 +1,6 @@
 use crate::app::{App, BoardLane, HostRuntime, ViewMode};
 use crate::domain::{Agent, AgentState, HostStatus};
+use crate::settings::FALLBACK_AGENT_ICON;
 use unicode_width::UnicodeWidthChar;
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -14,6 +15,7 @@ struct BoardProject<'a> {
     project: String,
     branch: String,
     changes: usize,
+    remote: bool,
     agents: Vec<&'a Agent>,
 }
 
@@ -46,6 +48,7 @@ fn board_lanes<'a>(agents: &'a [Agent]) -> Vec<BoardLaneData<'a>> {
             let changes = agent.branch_changes;
             if let Some(group) = projects.iter_mut().find(|group| group.project == project) {
                 group.changes = group.changes.max(changes);
+                group.remote = group.remote || !agent.local;
                 if group.branch.is_empty() {
                     group.branch = agent.branch.clone();
                 }
@@ -55,6 +58,7 @@ fn board_lanes<'a>(agents: &'a [Agent]) -> Vec<BoardLaneData<'a>> {
                     project,
                     branch: agent.branch.clone(),
                     changes,
+                    remote: !agent.local,
                     agents: vec![agent],
                 });
             }
@@ -125,11 +129,29 @@ fn board_lane_separator(lane: BoardLane, active: bool, expanded: bool, width: us
     format!(" {}", styled(&separator, color))
 }
 
-fn board_project_header(app: &App, project: &str, width: usize) -> String {
-    let icon = if app.icons { "\u{f07c}" } else { ">" };
+fn board_project_icon(app: &App, remote: bool) -> &'static str {
+    if remote {
+        host_icon(app, false, HostStatus::Online)
+    } else if app.icons {
+        "\u{f07c}"
+    } else {
+        ">"
+    }
+}
+
+fn board_project_icon_color(remote: bool) -> &'static str {
+    if remote {
+        "\x1b[38;5;39m\x1b[1m"
+    } else {
+        "\x1b[38;5;220m"
+    }
+}
+
+fn board_project_header(app: &App, project: &str, remote: bool, width: usize) -> String {
+    let icon = board_project_icon(app, remote);
     let text = format!(
         " {} {}",
-        styled(icon, "\x1b[38;5;220m"),
+        styled(icon, board_project_icon_color(remote)),
         styled(project, "\x1b[1m")
     );
     truncate_line(&text, width)
@@ -139,13 +161,12 @@ fn board_project_footer(app: &App, branch: &str, changes: usize, width: usize) -
     if width == 0 {
         return String::new();
     }
+    if branch.is_empty() {
+        return " ".repeat(width);
+    }
 
     let icon = if app.icons { "\u{f062c}" } else { "⎇" };
-    let branch = if branch.is_empty() {
-        "unknown".to_string()
-    } else {
-        branch.to_string()
-    };
+    let branch = branch.to_string();
     let marker = format!("±{}", changes);
     let marker_width = visible_width(&marker);
     let prefix_width = 1 + visible_width(icon) + 1 + 1;
@@ -207,9 +228,11 @@ fn board_title_lines(title: &str, width: usize) -> (String, String) {
 
 fn board_card(app: &App, agent: &Agent, selected: bool, card_width: usize) -> Vec<String> {
     let inner_width = card_width.saturating_sub(5);
-    let icon = agent_icon(app, &agent.agent);
     let name = display_agent(&agent.agent);
-    let header_left = styled(&format!("{} {}", icon, name), "\x1b[1m");
+    let header_left = match agent_icon(app, &agent.agent) {
+        Some(icon) => styled(&format!("{} {}", icon, name), "\x1b[1m"),
+        None => styled(&name, "\x1b[1m"),
+    };
     let header_right = board_state_marker(app, agent);
     let header = two_column(&header_left, &header_right, inner_width);
     let (title1, title2) = board_title_lines(&agent.title, inner_width);
@@ -261,7 +284,12 @@ fn board_column(
     if expanded {
         for project in &lane_data.projects {
             lines.push(String::new());
-            lines.push(board_project_header(app, &project.project, width));
+            lines.push(board_project_header(
+                app,
+                &project.project,
+                project.remote,
+                width,
+            ));
             for agent in &project.agents {
                 let selected = selected_agent
                     .map(|selected| selected.id == agent.id)
@@ -631,7 +659,7 @@ fn header_lines(app: &App, width: usize) -> Vec<String> {
     let left = format!(
         " {} {}",
         if app.icons { "\u{f06a9}" } else { "*" },
-        styled("Agents", "\x1b[1m")
+        styled("AgentsHUD", "\x1b[1m")
     );
     let right = counters.join("  ");
     let first = two_column(&left, &right, width.saturating_sub(1));
@@ -679,16 +707,23 @@ fn search_box_lines(app: &App, width: usize) -> Vec<String> {
 }
 
 fn tabs_line(app: &App) -> String {
+    let total_agents = app
+        .hosts
+        .iter()
+        .map(|runtime| runtime.agents.len())
+        .sum::<usize>();
+    let all_label = format!("All({})", total_agents);
     if app.hosts.is_empty() {
-        return styled("All", "\x1b[48;5;231m\x1b[38;5;16m\x1b[1m");
+        return styled(&all_label, "\x1b[48;5;231m\x1b[38;5;16m\x1b[1m");
     }
     let mut tabs = Vec::new();
-    for (idx, label) in std::iter::once("All".to_string())
+    for (idx, label) in std::iter::once(all_label)
         .chain(app.hosts.iter().map(|runtime| {
             format!(
-                "{} {}",
+                "{} {}({})",
                 host_icon(app, runtime.host.local, runtime.host.status),
-                runtime.host.label
+                runtime.host.label,
+                runtime.agents.len()
             )
         }))
         .enumerate()
@@ -931,8 +966,10 @@ fn render_agent_card(
 ) {
     let is_selected = Some(agent.id.as_str()) == selected.as_ref().map(|agent| agent.id.as_str());
     let inner_width = width.saturating_sub(6).max(10);
-    let icon = agent_icon(app, &agent.agent);
-    let mut name = format!("{} {}", icon, display_agent(&agent.agent));
+    let mut name = match agent_icon(app, &agent.agent) {
+        Some(icon) => format!("{} {}", icon, display_agent(&agent.agent)),
+        None => display_agent(&agent.agent),
+    };
     if agent.is_current {
         name = format!("{} {}", name, styled("· here", "\x1b[38;5;42m"));
     }
@@ -1025,27 +1062,20 @@ fn host_icon(app: &App, local: bool, status: HostStatus) -> &'static str {
 
 fn project_icon(app: &App) -> &'static str {
     if app.icons {
-        "\u{f024b}"
+        "\u{f07c}"
     } else {
-        "▸"
+        ">"
     }
 }
 
-fn agent_icon(app: &App, name: &str) -> &'static str {
+fn agent_icon<'a>(app: &'a App, name: &str) -> Option<&'a str> {
     if !app.icons {
-        return "*";
+        return Some("*");
     }
-    match name {
-        "pi" => "\u{f03ff}",
-        "claude" => "\u{f0ae2}",
-        "codex" => "\u{f0169}",
-        "agy" => "\u{f0674}",
-        "gemini" => "\u{f1545}",
-        "opencode" => "\u{f018d}",
-        "amp" => "\u{f0db3}",
-        "aider" => "\u{f03eb}",
-        "crush" => "\u{f01a6}",
-        _ => "\u{f06a9}",
+    match app.agent_icons.get(name) {
+        Some(Some(icon)) if icon.is_empty() => None,
+        Some(Some(icon)) => Some(icon),
+        _ => Some(FALLBACK_AGENT_ICON),
     }
 }
 
@@ -1286,7 +1316,7 @@ mod tests {
                 .expect("line should not be blank")
         };
 
-        let agents = lines.first().expect("Agents header");
+        let agents = lines.first().expect("AgentsHUD header");
         let host = lines
             .iter()
             .find(|line| line.contains("\u{f0322}") && !line.contains("All"))
@@ -1296,14 +1326,39 @@ mod tests {
     }
 
     #[test]
+    fn list_tabs_show_agent_counts() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![test_agent("card")];
+        let mut remote = HostRuntime::new(Host::remote("remote"));
+        remote.agents = vec![test_agent("remote card")];
+        let app = App::new(vec![runtime, remote], true);
+        let (lines, _) = render(&app, 120, 30);
+
+        assert!(
+            lines[1].contains("All(2)")
+                && lines[1].contains("laptop(1)")
+                && lines[1].contains("remote(1)"),
+            "list tabs should show agent counts: {:?}",
+            lines[1]
+        );
+    }
+
+    #[test]
+    fn list_project_icon_matches_board_folder_icon() {
+        let app = App::new(Vec::new(), true);
+
+        assert_eq!(project_icon(&app), "\u{f07c}");
+    }
+
+    #[test]
     fn header_first_line_keeps_the_agents_title() {
         let mut runtime = HostRuntime::new(Host::local("laptop"));
         runtime.agents = vec![test_agent("card")];
         let app = App::new(vec![runtime], true);
         let (lines, _) = render(&app, 100, 30);
         assert!(
-            lines[0].contains("Agents"),
-            "first header line must keep the Agents title: {:?}",
+            lines[0].contains("AgentsHUD"),
+            "first header line must keep the AgentsHUD title: {:?}",
             lines[0]
         );
     }
@@ -1606,7 +1661,7 @@ mod margin_tests {
         let app = App::new(vec![runtime, remote], true);
         let (lines, _) = render(&app, 100, 30);
 
-        let header = lines.first().expect("Agents header");
+        let header = lines.first().expect("AgentsHUD header");
         let separator = lines
             .iter()
             .find(|line| line.contains("\u{f0322}") && !line.contains("All"))
@@ -1947,7 +2002,7 @@ mod board_layout_tests {
 
         assert!(
             rendered[1].starts_with(" w Working (2)"),
-            "first board lane should follow the Agents header: {:?}",
+            "first board lane should follow the AgentsHUD header: {:?}",
             rendered[1]
         );
         assert!(joined.contains("! Other (1)"));
@@ -2307,6 +2362,41 @@ mod board_layout_tests {
     }
 
     #[test]
+    fn board_project_footer_keeps_a_blank_line_without_a_branch() {
+        let app = board_app(Vec::new());
+        let footer = board_project_footer(&app, "", 0, BOARD_MIN_CARD_WIDTH);
+        let rendered = plain(&footer);
+
+        assert_eq!(
+            visible_width(&rendered),
+            BOARD_MIN_CARD_WIDTH,
+            "non-git project groups should keep a blank alignment line: {footer:?}"
+        );
+        assert!(
+            rendered.trim().is_empty(),
+            "non-git project groups should not show branch or change data: {footer:?}"
+        );
+    }
+
+    #[test]
+    fn board_project_header_uses_folder_icon_for_local_and_host_icon_for_remote() {
+        let app = App::new(Vec::new(), true);
+        let local = board_project_header(&app, "local-project", false, BOARD_MIN_CARD_WIDTH);
+        let remote = board_project_header(&app, "remote-project", true, BOARD_MIN_CARD_WIDTH);
+
+        assert!(
+            local.contains("\u{f07c}") && local.contains("\x1b[38;5;220m"),
+            "local board project should use the yellow folder icon: {local:?}"
+        );
+        assert!(
+            remote.contains("\u{f048b}")
+                && !remote.contains("\u{f07c}")
+                && remote.contains("\x1b[38;5;39m\x1b[1m"),
+            "remote board project should use the list host icon and color: {remote:?}"
+        );
+    }
+
+    #[test]
     fn board_project_footer_truncates_branch_before_changes() {
         let app = board_app(Vec::new());
         let footer = board_project_footer(&app, &"x".repeat(100), 123, BOARD_MIN_CARD_WIDTH);
@@ -2349,5 +2439,73 @@ mod board_layout_tests {
             .find(|line| line.contains("working card"))
             .expect("board card");
         assert_eq!(left_edge(card_line), 1);
+    }
+}
+
+#[cfg(test)]
+mod agent_icon_tests {
+    use super::*;
+    use crate::app::{App, HostRuntime, ViewMode};
+    use crate::domain::Host;
+    use crate::settings::FALLBACK_AGENT_ICON;
+    use std::collections::BTreeMap;
+
+    fn app_with_icons(
+        icons: bool,
+        agent_icons: BTreeMap<String, Option<String>>,
+        view_mode: ViewMode,
+    ) -> App {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![tests::test_agent("icon card")];
+        App::with_settings(vec![runtime], icons, agent_icons, view_mode)
+    }
+
+    fn rendered(app: &App) -> String {
+        let (lines, _) = render(app, 100, 30);
+        lines.join("\n")
+    }
+
+    #[test]
+    fn configured_agent_icon_is_rendered() {
+        let mut icons = BTreeMap::new();
+        icons.insert("codex".to_string(), Some("Z".to_string()));
+        let app = app_with_icons(true, icons, ViewMode::List);
+
+        assert!(rendered(&app).contains("Z codex"));
+    }
+
+    #[test]
+    fn missing_agent_icon_uses_robot_fallback() {
+        let app = app_with_icons(true, BTreeMap::new(), ViewMode::List);
+        let output = rendered(&app);
+
+        assert!(output.contains(FALLBACK_AGENT_ICON));
+        assert!(output.contains("codex"));
+    }
+
+    #[test]
+    fn no_icons_ignores_configured_agent_icon() {
+        let mut icons = BTreeMap::new();
+        icons.insert("codex".to_string(), Some("Z".to_string()));
+        let app = app_with_icons(false, icons, ViewMode::List);
+        let output = rendered(&app);
+
+        assert!(output.contains("* codex"));
+        assert!(!output.contains("Z codex"));
+    }
+
+    #[test]
+    fn empty_configured_icon_is_hidden() {
+        let mut icons = BTreeMap::new();
+        icons.insert("codex".to_string(), Some(String::new()));
+        let app = app_with_icons(true, icons, ViewMode::List);
+        let output = rendered(&app);
+
+        let card_line = output
+            .lines()
+            .find(|line| line.contains("codex"))
+            .expect("agent card");
+        assert!(card_line.contains("Idle"));
+        assert!(!card_line.contains(FALLBACK_AGENT_ICON));
     }
 }

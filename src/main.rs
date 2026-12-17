@@ -1,4 +1,4 @@
-use rex_agents_tui::app::{App, HostRuntime, Key};
+use rex_agents_tui::app::{App, HostRuntime, Key, ViewMode};
 use rex_agents_tui::cli::RexCli;
 use rex_agents_tui::domain::{Agent, Host};
 use rex_agents_tui::input::InputParser;
@@ -9,7 +9,7 @@ use rex_agents_tui::resolve::resolve_agents;
 use rex_agents_tui::runtime::{
     install_resize_handler, stdin_fd, take_resize, Reactor, ReactorEvent,
 };
-use rex_agents_tui::settings::load_agent_whitelist;
+use rex_agents_tui::settings::{load_settings, DefaultView};
 use rex_agents_tui::terminal::{encode_frame_diff, Terminal};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -33,7 +33,7 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let args = parse_args()?;
-    let whitelist = load_agent_whitelist(None)?;
+    let settings = load_settings(None)?;
     let local_label = local_host_label();
     let mut git = GitCache::default();
     let mut agy = AgyCache::default();
@@ -54,7 +54,17 @@ fn run() -> Result<(), String> {
         }
     }
     let runtimes = hosts.into_iter().map(HostRuntime::new).collect::<Vec<_>>();
-    let mut app = App::new(runtimes, !args.no_icons);
+    let default_view = match settings.default_view {
+        DefaultView::List => ViewMode::List,
+        DefaultView::Board => ViewMode::Board,
+    };
+    let agent_icons = if args.no_icons {
+        BTreeMap::new()
+    } else {
+        settings.agent_icons
+    };
+    let mut app = App::with_settings(runtimes, !args.no_icons, agent_icons, default_view);
+    let whitelist = settings.agents;
 
     collect_initial(
         &mut app,

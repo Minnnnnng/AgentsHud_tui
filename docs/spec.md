@@ -75,6 +75,7 @@
 3. 仍相同：本地主机优先（`local == true`），其次按 Rex 遍历序 `(session_idx, window_idx, block_idx)` 升序。
 
 ### 2.3 视图分组树
+List 模式的项目图标使用 Board 规范中的文件夹图标 `\u{f07c}`；纯文本模式使用 `>`。
 ```text
 Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
  └── Session (session_label)
@@ -92,13 +93,14 @@ Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
   4. `Idle`
 - 每个展开列保留状态标题行，格式为 `icon State (count)`。
 - 展开列标题下方使用分隔线；当前列使用 `====` 和状态同色，非当前列使用灰色 `----`。
-- 每列内部按项目文件夹分组；项目头显示文件夹图标和文件夹名。
+- 每列内部按项目文件夹分组；本机项目头显示 Board 文件夹图标，远端 host 项目头显示与 List 一致的 host 图标。
 - 卡片包含：
   - 智能体 icon + 名称
   - 标题，最多两行，超长以 `…` 截断
   - 右上角状态：`working` 显示当前 spinner，`blocked` 显示圆角 `Blocked` 胶囊，`error` 显示 `ERR`，`unknown` 显示 `UNK`
 - 卡片不重复显示文件夹名、branch 或 branch changes。
-- 每个项目组在最后一张卡片下面显示一次 branch 和变化量；`±` 与数字同色。
+- Git 项目组在最后一张卡片下面显示一次 branch 和变化量；`±` 与数字同色。
+- 没有 branch 或不在 Git 仓库内的项目组不显示 branch 和变化量，但保留一行空白以维持卡片对齐。
 - 分支名过长时优先截断分支名，完整保留变化量。
 - 非选中卡片统一使用灰色边框，选中卡片使用高亮边框。
 - Board 模式不渲染第二行 host tabs；`Tab` / `Shift+Tab` 用于切换 lane 焦点，`[` / `]` 用于 host 切换。
@@ -189,11 +191,13 @@ Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
 
 ### 4.2 配置文件兼容
 - 路径：`$XDG_CONFIG_HOME/agentsHud/settings.toml`，默认 `~/.config/agentsHud/settings.toml`。
-- 行为：文件不存在时自动创建父目录（`0755`）并以 `0600` 写入内置 `[agents]`、`[agent-icons]` 与 `[ui]` 默认配置；文件已存在时**绝不覆盖**。
-- `[agents]` 保持原有字符串语法：`进程名/应用名 = canonical agent name`，读取后与内置白名单合并覆盖（进程名转小写并去除前导 `-`）。
-- `[agent-icons]` 使用 `canonical agent name = Nerd Font icon`；键和值去除首尾空白，未配置的 agent 使用小机器人兜底图标 `󰚩`。
+- 行为：文件不存在时自动创建父目录（`0755`）并以 `0600` 写入完整内置 `[agents]` 与 `[ui]` 默认配置；文件已存在时**绝不覆盖**。
+- `[agents]` 支持两种 value：
+  - 新语法 inline table：`进程名/应用名 = { name = "canonical agent name", icon = "Nerd Font icon" }`；`icon` 可省略，省略时使用小机器人兜底图标。
+  - 兼容旧字符串语法：`进程名/应用名 = "canonical agent name"`。
+- 读取后与内置白名单合并覆盖（进程名转小写并去除前导 `-`）。同一 canonical agent 配置不同 icon 时启动报错；未配置 icon 的 agent 使用小机器人兜底图标 `󰚩`；`icon = ""` 表示在图标模式下不显示该 agent 图标。
 - `[ui].default_view` 支持 `list` / `board`，缺省或空值按 `list` 处理，非法值启动时报错。
-- `--no-icons` 完全忽略 `[agent-icons]` 配置，并使用纯文本图标。
+- `--no-icons` 完全忽略 icon 配置，并使用纯文本图标。
 
 ### 4.3 快捷键映射
 | 按键 | 行为 |
@@ -202,7 +206,7 @@ Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
 | `g` / `G` | 跳转至首个 / 最后一个可见 agent；搜索框有焦点时作为普通字符输入 |
 | `/` | 列表模式下聚焦搜索框；搜索结果模式下重新聚焦搜索框；搜索框内作为普通字符输入 |
 | `Enter` | 搜索框内提交搜索：有结果时聚焦第一条结果，无结果时保持搜索框焦点；搜索结果内跳转到选中 agent 所在 pane |
-| `Tab` / `Shift+Tab` / `]` / `[` | 切换 Host Tab（`All` ↔ 各主机）；`Tab` / `Shift+Tab` 在搜索输入与结果模式下同样生效，`]` / `[` 在搜索框内作为普通字符输入 |
+| `Tab` / `Shift+Tab` / `]` / `[` | 切换 Host Tab；每个 tab 显示各自当前 agent 数量，如 `All(2)`、`laptop(1)` |；`Tab` / `Shift+Tab` 在搜索输入与结果模式下同样生效，`]` / `[` 在搜索框内作为普通字符输入 |
 | `r` | 立即刷新所有已启用主机；搜索框内作为普通字符输入 |
 | `Ctrl+U` | 清空当前搜索词 |
 | `Esc` | 清空搜索词并退出搜索模式 |

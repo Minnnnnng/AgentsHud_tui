@@ -103,8 +103,10 @@ w Working (2)                 ! Other (1)                 v (1)     - (1)
 
 - Lanes are grouped by project folder.
 - No vertical guide line is used.
-- The project header shows the folder icon and folder name.
-- The branch and change count are shown once below the last card in the group.
+- Local project headers show the folder icon and folder name.
+- Remote project headers use the same host icon as list mode; local projects keep the folder icon.
+- The branch and change count are shown once below the last card in each Git project group.
+- Projects without a branch or outside a Git repository keep a blank footer line so cards remain aligned.
 - `±N` and its number use the same color.
 - If the branch is too long, the branch is truncated first; the change count remains visible.
 - If the folder name is too long, the folder name is truncated.

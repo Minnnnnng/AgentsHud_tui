@@ -64,6 +64,33 @@ Example:
 rex-agents-tui --no-remote --no-icons
 ```
 
+## Configuration
+
+The settings file is created at `$XDG_CONFIG_HOME/agentsHud/settings.toml`, or `~/.config/agentsHud/settings.toml` by default. A new file contains all built-in agent aliases, their icons, and the default view. Existing files are never overwritten.
+
+```toml
+[agents]
+# process/app name = { canonical agent name, optional Nerd Font icon }
+codex = { name = "codex", icon = "\uF169" }
+claude = { name = "claude", icon = "\uF0AE2" }
+antigravity-cli = { name = "agy", icon = "\uF0674" }
+# icon may be omitted to use the robot fallback, or set to "" to hide it
+pi = { name = "pi", icon = "" }
+
+[ui]
+# supported values: list, board
+default_view = "list"
+```
+
+The legacy string syntax is still supported:
+
+```toml
+[agents]
+codex = "codex"
+```
+
+An inline entry without `icon` uses the robot fallback icon. Setting `icon = ""` hides the icon in icon mode. `--no-icons` ignores all icon configuration and uses the plain-text fallback.
+
 ## Keyboard shortcuts
 
 ### Board

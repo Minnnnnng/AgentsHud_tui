@@ -1,5 +1,5 @@
 use crate::domain::{Agent, AgentState, Host, HostStatus};
-use std::collections::hash_map::RandomState;
+use std::collections::{hash_map::RandomState, BTreeMap};
 use std::hash::{BuildHasher, Hasher};
 use std::time::Instant;
 
@@ -135,6 +135,7 @@ pub struct App {
     pub view_mode: ViewMode,
     pub board_lane: BoardLane,
     pub icons: bool,
+    pub agent_icons: BTreeMap<String, Option<String>>,
     pub notice: Option<String>,
     pub notice_warn: bool,
     pub notice_seq: u64,
@@ -149,15 +150,25 @@ pub struct App {
 
 impl App {
     pub fn new(hosts: Vec<HostRuntime>, icons: bool) -> Self {
+        Self::with_settings(hosts, icons, BTreeMap::new(), ViewMode::List)
+    }
+
+    pub fn with_settings(
+        hosts: Vec<HostRuntime>,
+        icons: bool,
+        agent_icons: BTreeMap<String, Option<String>>,
+        view_mode: ViewMode,
+    ) -> Self {
         Self {
             hosts,
             selected: 0,
             query: String::new(),
             search_focus: None,
             host_tab: -1,
-            view_mode: ViewMode::List,
+            view_mode,
             board_lane: BoardLane::Working,
             icons,
+            agent_icons,
             notice: None,
             notice_warn: false,
             notice_seq: 0,
