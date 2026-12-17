@@ -6,11 +6,11 @@ Accepted
 
 ## Context
 
-The current list view is useful, but it is harder to see the overall state of many agents at once. A Notion-style board can make the state distribution and project grouping easier to scan.
+The list view is useful for detailed navigation, but it is harder to scan the overall state of many agents. A board view can show status distribution and project grouping more clearly.
 
 ## Decision
 
-Add a second read-only view to the TUI:
+Add a second read-only view:
 
 1. Toggle with `v`.
 2. Group agents by status lane:
@@ -19,18 +19,24 @@ Add a second read-only view to the TUI:
    - `Done`
    - `Idle`
 3. Group each lane by project folder.
-4. Use square cards with:
+4. Keep each expanded lane header as `icon State (count)`.
+5. Use a separator below each lane header:
+   - `====` and lane color for the active lane
+   - gray `----` for inactive lanes
+6. Use cards that contain:
    - agent icon + name
-   - project folder name
-   - agent title, at most two lines
-5. Use `Tab` / `Shift+Tab` to page lanes on narrow terminals.
-6. Keep the board read-only; agent state is sourced from Rex and never mutated by the UI.
-7. Do not introduce a GUI framework, an async runtime, or persistent high-frequency timers.
+   - title, at most two lines
+   - exception markers only: `BLK`, `ERR`, and `UNK`
+7. Do not repeat project folder or branch-change data inside cards.
+8. Do not render a host-tab row in board mode.
+9. Dynamically expand as many lanes as the terminal width allows. Remaining lanes collapse to `icon (count)`.
+10. Keep the board read-only; agent state is sourced from Rex and never mutated by the UI.
+11. Do not introduce a GUI framework, an async runtime, or persistent high-frequency timers.
 
 ## Consequences
 
-- Board view is a display mode only.
-- Wide terminals show all four lanes side by side.
-- Narrow terminals show one lane at a time and page with `Tab` / `Shift+Tab`.
+- Wide terminals show all four lanes.
+- Narrow terminals keep one or more full lanes and collapse the remaining lanes to compact status indicators.
+- The minimum layout shows one full card lane and three compact lane indicators.
 - The existing list view remains the default.
 - Existing performance and single-threaded constraints are preserved.

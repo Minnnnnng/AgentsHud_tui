@@ -9,117 +9,93 @@ Add a read-only board view that groups agents into four status lanes:
 - `Done`
 - `Idle`
 
-Each lane is further grouped by project folder. Cards are square-ish and always show:
-
-- agent icon + agent name
-- project folder name
-- agent title, at most two lines
-
-The board is read-only. Agent state comes from Rex; the UI never mutates state.
+Each lane is grouped by project folder. The board is read-only; agent state comes from Rex and is never mutated by the UI.
 
 ## Keyboard
 
 - `v`: toggle list / board
-- `j` / `k`: move within the current board lane
-- `h` / `l`: move between board lanes in wide layout
-- `Tab` / `Shift+Tab`: page board lanes in narrow layout
+- `j` / `k`: move within the current lane
+- `h` / `l`: move between lanes
+- `Tab` / `Shift+Tab`: move lane focus and expand a collapsed lane
 - `[` / `]`: switch host
 - `/`: search
-- `Enter`: jump to selected agent
+- `Enter`: jump to the selected agent
 - `q`: quit
 
-In board mode, `Tab` and `Shift+Tab` page lanes, not hosts.
+Board mode does not render a host-tab row. `Tab` and `Shift+Tab` control board lanes, not hosts.
+
+## Lane headers and separators
+
+Every expanded lane keeps a status header in this form:
+
+```text
+w Working (2)
+============================
+```
+
+- The status icon is shown before the status name.
+- The agent count is shown in parentheses.
+- The active lane uses `====` and uses the same color as the status name.
+- Inactive expanded lanes use gray `----`.
+- Collapsed lanes show only the status icon and count, for example:
+
+```text
+v (2)
+------
+```
 
 ## Card contents
 
-Cards use a compact square layout:
+Cards contain:
+
+- agent icon + agent name
+- title, wrapped to at most two lines
+- only exception state markers in the top-right corner:
+  - `BLK` for blocked
+  - `ERR` for error
+  - `UNK` for unknown
+
+Cards do not repeat the project folder or branch changes. Those remain on the project group header above the cards.
+
+A long title is truncated on the second line with `…`.
+
+## Layout
+
+Card width is 30 columns. Expanded lanes are separated by two spaces.
+
+The renderer chooses how many lanes can be fully expanded from the terminal width:
+
+- 4 expanded lanes require 126 columns.
+- 3 expanded lanes plus 1 collapsed lane require 102 columns.
+- 2 expanded lanes plus 2 collapsed lanes require 78 columns.
+- 1 expanded lane plus 3 collapsed lanes require 54 columns.
+
+When lane focus moves to a collapsed lane, that lane expands and an adjacent lane collapses. The layout prefers the right neighbor; if there is no right neighbor, it uses the left neighbor.
+
+## Two expanded and two collapsed lanes
 
 ```text
-+----------------------------+
-| [C] codex                42% |
-| [F] AgentsHud_tui ±3       |
-| Add board view and nav     |
-| without perf regressions   |
-+----------------------------+
+w Working (2)                 ! Other (1)                 v (1)     - (1)
+============================  --------------------------  ------    ------
+
+ > AgentsHud_tui ±3           > dotfiles ±2
+
+ +--------------------------+ +--------------------------+
+ | C codex                   | | K claude           ERR |
+ | Add board view and nav     | | Failed to read pane     |
+ | without perf regressions   | | metadata from socket    |
+ +--------------------------+ +--------------------------+
+ | P pi                 BLK | | O opencode         UNK |
+ | Waiting on user approval | | Status not reported      |
+ | for deploy key…          | +--------------------------+
+ +--------------------------+
 ```
-
-- `42%`, `BLK`, `ERR`, `UNK`, `DONE`, `IDLE` are state markers.
-- Blocked cards stay in the `Working` lane but keep a `BLK` marker.
-- `±N` is shown only when width allows.
-
-## Wide layout example
-
-```text
-rex agents · board · host: all · page 1/1 · [v] list
---------------------------------------------------------------------------------
-
-WORKING 3                       OTHER 2                         DONE 2                          IDLE 1
-AgentsHud_tui ±3                AgentsHud_tui ±3                scripts ±1                      dotfiles ±2
-+----------------------------+  +----------------------------+  +----------------------------+  +----------------------------+
-| [C] codex                42% |  | [K] claude               ERR |  | [S] crush               DONE |  | [A] aider               IDLE |
-| [F] AgentsHud_tui ±3       |  | [F] AgentsHud_tui ±3       |  | [F] scripts ±1             |  | [F] dotfiles ±2            |
-| Add board view and nav     |  | Failed to read pane        |  | Board sketch reviewed      |  | Waiting for next task      |
-| without perf regressions   |  | metadata from socket       |  |                            |  |                            |
-+----------------------------+  +----------------------------+  +----------------------------+  +----------------------------+
-+----------------------------+  dotfiles ±2                     AgentsHud_tui ±3
-| [P] pi                   BLK |  +----------------------------+  +----------------------------+
-| [F] AgentsHud_tui ±3       |  | [O] opencode             UNK |  | [G] gemini              DONE |
-| Waiting on user approval   |  | [F] dotfiles ±2            |  | [F] AgentsHud_tui ±3       |
-| for deploy key             |  | Status not reported        |  | Spec draft updated         |
-+----------------------------+  | by this agent              |  |                            |
-scripts ±1                      +----------------------------+  +----------------------------+
-+----------------------------+
-| [Y] agy                  71% |
-| [F] scripts ±1             |
-| Refactor IPC handshake     |
-| and retry backoff          |
-+----------------------------+
-```
-
-## Narrow layout example
-
-```text
-rex agents · board · host: all · page 1/4 · [v] list
---------------------------------------------------------------------------------
-
-BOARD  1/4
-WORKING 3
-
-AgentsHud_tui ±3
-+----------------------------+
-| [C] codex                42% |
-| [F] AgentsHud_tui ±3       |
-| Add board view and nav     |
-| without perf regressions   |
-+----------------------------+
-+----------------------------+
-| [P] pi                   BLK |
-| [F] AgentsHud_tui ±3       |
-| Waiting on user approval   |
-| for deploy key             |
-+----------------------------+
-
-scripts ±1
-+----------------------------+
-| [Y] agy                  71% |
-| [F] scripts ±1             |
-| Refactor IPC handshake     |
-| and retry backoff          |
-+----------------------------+
-```
-
-Narrow mode shows one lane at a time:
-
-- page 1: `Working`
-- page 2: `Other`
-- page 3: `Done`
-- page 4: `Idle`
 
 ## Project grouping
 
 - Lanes are grouped by project folder.
 - No vertical guide line is used.
-- `±N` is displayed only when the card has enough width.
+- The project header shows the folder icon, folder name, and optional `±N`.
 - `±0` is omitted.
 - If the folder name is too long, the folder name is truncated and `±N` is hidden.
 
