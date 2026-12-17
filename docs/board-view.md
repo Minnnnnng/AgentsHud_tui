@@ -56,7 +56,7 @@ Cards contain:
   - `ERR` for error
   - `UNK` for unknown
 
-Cards do not repeat the project folder or branch changes. Those remain on the project group header above the cards.
+Cards do not repeat the project folder, branch, or branch changes. Each project group shows its branch and change count once, below the last card in that group.
 
 A long title is truncated on the second line with `…`.
 
@@ -94,15 +94,16 @@ w Working (2)                 ! Other (1)                 v (1)     - (1)
  | Waiting on user approval | | Status not reported      |
  | for deploy key…          | +--------------------------+
  +--------------------------+
+ ⎇ main ±3                  ⎇ main ±2
 ```
 
 ## Project grouping
 
 - Lanes are grouped by project folder.
 - No vertical guide line is used.
-- The project header shows the folder icon, folder name, and optional `±N`.
-- `±0` is omitted.
-- If the folder name is too long, the folder name is truncated and `±N` is hidden.
+- The project header shows the folder icon and folder name.
+- The branch and change count are shown once below the last card in the group.
+- If the folder name is too long, the folder name is truncated.
 
 ## Performance
 

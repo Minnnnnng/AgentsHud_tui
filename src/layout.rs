@@ -12,6 +12,7 @@ const BOARD_LANE_COUNT: usize = 4;
 
 struct BoardProject<'a> {
     project: String,
+    branch: String,
     changes: usize,
     agents: Vec<&'a Agent>,
 }
@@ -45,10 +46,14 @@ fn board_lanes<'a>(agents: &'a [Agent]) -> Vec<BoardLaneData<'a>> {
             let changes = agent.branch_changes;
             if let Some(group) = projects.iter_mut().find(|group| group.project == project) {
                 group.changes = group.changes.max(changes);
+                if group.branch.is_empty() {
+                    group.branch = agent.branch.clone();
+                }
                 group.agents.push(agent);
             } else {
                 projects.push(BoardProject {
                     project,
+                    branch: agent.branch.clone(),
                     changes,
                     agents: vec![agent],
                 });
@@ -120,19 +125,29 @@ fn board_lane_separator(lane: BoardLane, active: bool, expanded: bool, width: us
     format!(" {}", styled(&separator, color))
 }
 
-fn board_project_header(app: &App, project: &str, changes: usize, width: usize) -> String {
+fn board_project_header(app: &App, project: &str, width: usize) -> String {
     let icon = if app.icons { "\u{f07c}" } else { ">" };
-    let mut text = format!(
+    let text = format!(
         " {} {}",
         styled(icon, "\x1b[38;5;220m"),
         styled(project, "\x1b[1m")
     );
-    if changes > 0 {
-        let marker = styled(&format!("±{}", changes), "\x1b[38;5;214m");
-        if visible_width(&text) + 1 + visible_width(&marker) <= width {
-            text = format!("{} {}", text, marker);
-        }
-    }
+    truncate_line(&text, width)
+}
+
+fn board_project_footer(app: &App, branch: &str, changes: usize, width: usize) -> String {
+    let icon = if app.icons { "\u{f062c}" } else { "⎇" };
+    let branch = if branch.is_empty() {
+        "unknown".to_string()
+    } else {
+        branch.to_string()
+    };
+    let text = format!(
+        " {} {} ±{}",
+        styled(icon, "\x1b[38;5;245m"),
+        styled(&branch, "\x1b[38;5;245m"),
+        styled(&changes.to_string(), "\x1b[38;5;214m")
+    );
     truncate_line(&text, width)
 }
 
@@ -237,12 +252,7 @@ fn board_column(
     if expanded {
         for project in &lane_data.projects {
             lines.push(String::new());
-            lines.push(board_project_header(
-                app,
-                &project.project,
-                project.changes,
-                width,
-            ));
+            lines.push(board_project_header(app, &project.project, width));
             for agent in &project.agents {
                 let selected = selected_agent
                     .map(|selected| selected.id == agent.id)
@@ -252,6 +262,12 @@ fn board_column(
                 }
                 lines.extend(board_card(app, agent, selected, card_width));
             }
+            lines.push(board_project_footer(
+                app,
+                &project.branch,
+                project.changes,
+                width,
+            ));
         }
         if count == 0 {
             lines.push(String::new());
@@ -2068,19 +2084,20 @@ mod board_layout_tests {
     }
 
     #[test]
-    fn board_cards_do_not_repeat_project_or_branch_changes() {
-        let mut agent = board_agent("working card", AgentState::Working);
-        agent.branch_changes = 3;
-        let mut app = board_app(vec![agent]);
+    fn board_project_branch_and_changes_appear_once_after_the_last_card() {
+        let mut first = board_agent("first card", AgentState::Working);
+        first.branch = "main".into();
+        first.branch_changes = 3;
+        let mut second = board_agent("second card", AgentState::Working);
+        second.branch = "main".into();
+        second.branch_changes = 3;
+        let mut app = board_app(vec![first, second]);
         app.view_mode = ViewMode::Board;
         app.board_lane = BoardLane::Working;
 
         let (lines, _) = render(&app, 126, 40);
-        let joined = lines
-            .iter()
-            .map(|line| plain(line))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let rendered = lines.iter().map(|line| plain(line)).collect::<Vec<_>>();
+        let joined = rendered.join("\n");
 
         assert_eq!(
             joined.matches("project").count(),
@@ -2088,9 +2105,27 @@ mod board_layout_tests {
             "project should only appear in the project group header: {joined:?}"
         );
         assert_eq!(
+            joined.matches("main").count(),
+            1,
+            "branch should only appear in the project group footer: {joined:?}"
+        );
+        assert_eq!(
             joined.matches("±3").count(),
             1,
-            "branch changes should only appear in the project group header: {joined:?}"
+            "branch changes should only appear in the project group footer: {joined:?}"
+        );
+
+        let footer_index = rendered
+            .iter()
+            .position(|line| line.contains("main") && line.contains("±3"))
+            .expect("project group footer");
+        let last_card_index = rendered
+            .iter()
+            .rposition(|line| line.contains("second card"))
+            .expect("last board card");
+        assert!(
+            footer_index > last_card_index,
+            "project footer should appear below the last card: {rendered:?}"
         );
     }
 
@@ -2247,13 +2282,14 @@ mod board_layout_tests {
     }
 
     #[test]
-    fn board_project_header_keeps_change_count_when_width_allows() {
+    fn board_project_footer_keeps_branch_and_change_count() {
         let app = board_app(Vec::new());
-        let header = board_project_header(&app, "AgentsHud_tui", 3, BOARD_MIN_CARD_WIDTH);
+        let footer = board_project_footer(&app, "main", 3, BOARD_MIN_CARD_WIDTH);
 
+        let footer = plain(&footer);
         assert!(
-            header.contains("±3"),
-            "project header should include change count: {header:?}"
+            footer.contains("main") && footer.contains("±3"),
+            "project footer should include branch and change count: {footer:?}"
         );
     }
 
