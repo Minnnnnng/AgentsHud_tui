@@ -50,8 +50,9 @@ Cards contain:
 
 - agent icon + agent name
 - title, wrapped to at most two lines
-- only exception state markers in the top-right corner:
-  - `BLK` for blocked
+- state indicators in the top-right corner:
+  - the current spinner frame for `working`
+  - a rounded `Blocked` capsule for `blocked`
   - `ERR` for error
   - `UNK` for unknown
 
@@ -70,7 +71,7 @@ The renderer chooses how many lanes can be fully expanded from the terminal widt
 - 2 expanded lanes plus 2 collapsed lanes require 78 columns.
 - 1 expanded lane plus 3 collapsed lanes require 54 columns.
 
-When lane focus moves to a collapsed lane, that lane expands and another lane collapses. The active lane always stays expanded. Remaining expansion slots prefer lanes that contain agents; lanes with no agents collapse first. The layout otherwise prefers the right neighbor, and then the left neighbor.
+When lane focus moves to a collapsed lane, that lane expands and another lane collapses. The active lane always stays expanded. Remaining expansion slots are used only for lanes that contain agents; lanes with no agents collapse first and are not expanded merely to fill available width. The layout otherwise prefers the right neighbor, and then the left neighbor.
 
 ## Two expanded and two collapsed lanes
 

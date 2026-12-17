@@ -136,12 +136,13 @@ fn board_project_header(app: &App, project: &str, changes: usize, width: usize) 
     truncate_line(&text, width)
 }
 
-fn board_state_marker(agent: &Agent) -> String {
+fn board_state_marker(app: &App, agent: &Agent) -> String {
     match agent.state {
-        AgentState::Blocked => styled("BLK", "\x1b[38;5;214m\x1b[1m"),
+        AgentState::Blocked => blocked_pill(app, "Blocked"),
+        AgentState::Working => styled(SPINNER[app.spinner], "\x1b[38;5;39m\x1b[1m"),
         AgentState::Error => styled("ERR", "\x1b[38;5;203m\x1b[1m"),
         AgentState::Unknown => styled("UNK", "\x1b[38;5;240m"),
-        AgentState::Working | AgentState::Done | AgentState::Idle => String::new(),
+        AgentState::Done | AgentState::Idle => String::new(),
     }
 }
 
@@ -185,7 +186,7 @@ fn board_card(app: &App, agent: &Agent, selected: bool) -> Vec<String> {
     let icon = agent_icon(app, &agent.agent);
     let name = display_agent(&agent.agent);
     let header_left = styled(&format!("{} {}", icon, name), "\x1b[1m");
-    let header_right = board_state_marker(agent);
+    let header_right = board_state_marker(app, agent);
     let header = two_column(&header_left, &header_right, inner_width);
     let (title1, title2) = board_title_lines(&agent.title, inner_width);
 
@@ -300,25 +301,22 @@ fn board_lane_agent_count(lanes: &[BoardLaneData<'_>], lane: BoardLane) -> usize
 fn expanded_board_lanes(
     lanes: &[BoardLaneData<'_>],
     active: BoardLane,
-    count: usize,
+    max_count: usize,
 ) -> Vec<BoardLane> {
     let mut expanded = vec![active];
-    if count <= 1 {
+    if max_count <= 1 {
         return expanded;
     }
 
-    for prefer_non_empty in [true, false] {
-        for offset in 1..BOARD_LANE_COUNT {
-            let lane = BoardLane::from_index(active.index() + offset);
-            if expanded.contains(&lane) {
-                continue;
-            }
-            let non_empty = board_lane_agent_count(lanes, lane) > 0;
-            if prefer_non_empty == non_empty {
-                expanded.push(lane);
-                if expanded.len() == count {
-                    return expanded;
-                }
+    for offset in 1..BOARD_LANE_COUNT {
+        let lane = BoardLane::from_index(active.index() + offset);
+        if expanded.contains(&lane) {
+            continue;
+        }
+        if board_lane_agent_count(lanes, lane) > 0 {
+            expanded.push(lane);
+            if expanded.len() == max_count {
+                break;
             }
         }
     }
@@ -1947,6 +1945,30 @@ mod board_layout_tests {
     }
 
     #[test]
+    fn board_does_not_expand_empty_lanes_to_fill_available_width() {
+        let mut app = board_app(vec![
+            board_agent("working card", AgentState::Working),
+            board_agent("done card", AgentState::Done),
+        ]);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+
+        let (lines, _) = render(&app, 102, 40);
+        let joined = lines
+            .iter()
+            .map(|line| plain(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(joined.contains("w Working (1)"));
+        assert!(joined.contains("v Done (1)"));
+        assert!(joined.contains("! (0)"));
+        assert!(joined.contains("- (0)"));
+        assert!(!joined.contains("! Other"));
+        assert!(!joined.contains("- Idle"));
+    }
+
+    #[test]
     fn board_collapses_empty_lanes_before_lanes_with_agents() {
         let mut app = board_app(vec![
             board_agent("working card", AgentState::Working),
@@ -2070,12 +2092,54 @@ mod board_layout_tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        assert!(joined.contains("BLK"));
+        assert!(joined.contains("Blocked"));
         assert!(joined.contains("ERR"));
         assert!(joined.contains("UNK"));
         assert!(!joined.contains("WORK"));
         assert!(!joined.contains("DONE"));
         assert!(!joined.contains("IDLE"));
+    }
+
+    #[test]
+    fn board_working_card_uses_the_current_spinner_frame() {
+        let mut app = board_app(vec![board_agent("working card", AgentState::Working)]);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+        app.spinner = 3;
+
+        let (lines, _) = render(&app, 126, 40);
+        let joined = lines
+            .iter()
+            .map(|line| plain(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            joined.contains(SPINNER[3]),
+            "working board card should use the current spinner frame: {joined:?}"
+        );
+    }
+
+    #[test]
+    fn board_blocked_card_uses_a_rounded_capsule() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![board_agent("blocked card", AgentState::Blocked)];
+        let mut app = App::new(vec![runtime], true);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+
+        let (lines, _) = render(&app, 126, 40);
+        let joined = lines
+            .iter()
+            .map(|line| plain(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(joined.contains("Blocked"));
+        assert!(
+            joined.contains('\u{e0b6}') && joined.contains('\u{e0b4}'),
+            "blocked board card should use rounded capsule caps: {joined:?}"
+        );
     }
 
     #[test]

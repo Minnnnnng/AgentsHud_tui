@@ -26,10 +26,12 @@ Add a second read-only view:
 6. Use cards that contain:
    - agent icon + name
    - title, at most two lines
-   - exception markers only: `BLK`, `ERR`, and `UNK`
+   - the current spinner frame for working agents
+   - a rounded `Blocked` capsule for blocked agents
+   - `ERR` and `UNK` markers for other exceptional states
 7. Do not repeat project folder or branch-change data inside cards.
 8. Do not render a host-tab row in board mode.
-9. Dynamically expand as many lanes as the terminal width allows. The active lane stays expanded, remaining slots prefer lanes with agents, and empty lanes collapse first.
+9. Dynamically expand up to the number of lanes allowed by terminal width. The active lane stays expanded, remaining slots are used only for lanes with agents, and empty lanes are not expanded merely to fill available width.
 10. Keep the board read-only; agent state is sourced from Rex and never mutated by the UI.
 11. Do not introduce a GUI framework, an async runtime, or persistent high-frequency timers.
 

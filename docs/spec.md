@@ -96,7 +96,7 @@ Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
 - 卡片包含：
   - 智能体 icon + 名称
   - 标题，最多两行，超长以 `…` 截断
-  - 右上角仅显示异常状态：`BLK`、`ERR`、`UNK`
+  - 右上角状态：`working` 显示当前 spinner，`blocked` 显示圆角 `Blocked` 胶囊，`error` 显示 `ERR`，`unknown` 显示 `UNK`
 - 卡片不重复显示文件夹名或 branch changes。
 - Board 模式不渲染第二行 host tabs；`Tab` / `Shift+Tab` 用于切换 lane 焦点，`[` / `]` 用于 host 切换。
 - 布局按卡片宽度和间隔动态计算：
@@ -105,7 +105,7 @@ Host (多主机或非 Online 时显示 Header，Host 间显示分割线)
   - 2 个展开列 + 2 个折叠列：78 列
   - 1 个展开列 + 3 个折叠列：54 列
 - 折叠列显示为 `icon (count)`，焦点切到折叠列时展开该列并折叠其他列。
-- 当前焦点列始终展开；其余展开位优先分配给有 agent 的列，没有 agent 的列优先折叠。
+- 当前焦点列始终展开；其余展开位只分配给有 agent 的列，没有 agent 的列优先折叠，不会为了填满可用宽度而展开空列。
 
 
 ---
