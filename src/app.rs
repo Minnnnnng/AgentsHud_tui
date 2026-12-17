@@ -1,4 +1,4 @@
-use crate::domain::{Agent, Host, HostStatus};
+use crate::domain::{Agent, AgentState, Host, HostStatus};
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::time::Instant;
@@ -437,6 +437,20 @@ impl App {
         else {
             return;
         };
+        let newly_blocked_id = if error.is_none() {
+            agents
+                .iter()
+                .find(|agent| {
+                    agent.state == AgentState::Blocked
+                        && !runtime
+                            .agents
+                            .iter()
+                            .any(|old| old.id == agent.id && old.state == AgentState::Blocked)
+                })
+                .map(|agent| agent.id.clone())
+        } else {
+            None
+        };
         runtime.inflight = false;
         let mut changed = false;
         match error {
@@ -481,6 +495,7 @@ impl App {
         if runtime.pending {
             runtime.pending = false;
         }
+        let preferred_id = newly_blocked_id.or(preferred_id);
         self.reconcile_selection(preferred_id.as_deref());
         if changed {
             self.dirty = true;
@@ -554,6 +569,12 @@ mod tests {
         result
     }
 
+    fn agent_with_state(id: &str, state: AgentState) -> Agent {
+        let mut result = agent_with_id(id);
+        result.state = state;
+        result
+    }
+
     #[test]
     fn agent_updates_only_mark_dirty_on_change_without_force_repaint() {
         let mut app = App::new(vec![HostRuntime::new(Host::local("laptop"))], true);
@@ -572,6 +593,77 @@ mod tests {
         app.update_agents("local", vec![updated], None);
         assert!(app.take_dirty());
         assert!(!app.take_force_repaint());
+    }
+
+    #[test]
+    fn newly_blocked_agent_is_selected_for_quick_jump() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![agent_with_state("idle", AgentState::Idle)];
+        let mut app = App::new(vec![runtime], true);
+        let _ = app.take_dirty();
+
+        let blocked = agent_with_state("blocked", AgentState::Blocked);
+        let idle = agent_with_state("idle", AgentState::Idle);
+        app.update_agents("local", vec![blocked, idle], None);
+
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("blocked".into())
+        );
+    }
+
+    #[test]
+    fn an_existing_blocked_agent_does_not_steal_selection_back() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![
+            agent_with_state("blocked", AgentState::Blocked),
+            agent_with_state("idle", AgentState::Idle),
+        ];
+        let mut app = App::new(vec![runtime], true);
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::Down, "");
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("idle".into())
+        );
+
+        app.update_agents(
+            "local",
+            vec![
+                agent_with_state("blocked", AgentState::Blocked),
+                agent_with_state("idle", AgentState::Idle),
+            ],
+            None,
+        );
+
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("idle".into())
+        );
+    }
+
+    #[test]
+    fn agent_transitioning_to_blocked_is_selected() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![agent_with_state("same", AgentState::Idle)];
+        let mut app = App::new(vec![runtime], true);
+        let _ = app.take_dirty();
+
+        app.update_agents(
+            "local",
+            vec![agent_with_state("same", AgentState::Blocked)],
+            None,
+        );
+
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("same".into())
+        );
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.state),
+            Some(AgentState::Blocked)
+        );
     }
 
     #[test]
