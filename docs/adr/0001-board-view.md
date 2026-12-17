@@ -29,7 +29,7 @@ Add a second read-only view:
    - exception markers only: `BLK`, `ERR`, and `UNK`
 7. Do not repeat project folder or branch-change data inside cards.
 8. Do not render a host-tab row in board mode.
-9. Dynamically expand as many lanes as the terminal width allows. Remaining lanes collapse to `icon (count)`.
+9. Dynamically expand as many lanes as the terminal width allows. The active lane stays expanded, remaining slots prefer lanes with agents, and empty lanes collapse first.
 10. Keep the board read-only; agent state is sourced from Rex and never mutated by the UI.
 11. Do not introduce a GUI framework, an async runtime, or persistent high-frequency timers.
 

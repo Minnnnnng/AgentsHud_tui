@@ -283,10 +283,47 @@ fn board_expanded_count(width: usize) -> usize {
     expanded
 }
 
-fn expanded_board_lanes(active: BoardLane, count: usize) -> Vec<BoardLane> {
-    (0..count)
-        .map(|offset| BoardLane::from_index(active.index() + offset))
-        .collect()
+fn board_lane_agent_count(lanes: &[BoardLaneData<'_>], lane: BoardLane) -> usize {
+    lanes
+        .iter()
+        .find(|lane_data| lane_data.lane == lane)
+        .map(|lane_data| {
+            lane_data
+                .projects
+                .iter()
+                .map(|project| project.agents.len())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+fn expanded_board_lanes(
+    lanes: &[BoardLaneData<'_>],
+    active: BoardLane,
+    count: usize,
+) -> Vec<BoardLane> {
+    let mut expanded = vec![active];
+    if count <= 1 {
+        return expanded;
+    }
+
+    for prefer_non_empty in [true, false] {
+        for offset in 1..BOARD_LANE_COUNT {
+            let lane = BoardLane::from_index(active.index() + offset);
+            if expanded.contains(&lane) {
+                continue;
+            }
+            let non_empty = board_lane_agent_count(lanes, lane) > 0;
+            if prefer_non_empty == non_empty {
+                expanded.push(lane);
+                if expanded.len() == count {
+                    return expanded;
+                }
+            }
+        }
+    }
+
+    expanded
 }
 
 fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
@@ -294,7 +331,7 @@ fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) 
     let lanes = board_lanes(&agents);
     let selected_agent = app.selected_agent();
     let expanded_count = board_expanded_count(width);
-    let expanded_lanes = expanded_board_lanes(app.board_lane, expanded_count);
+    let expanded_lanes = expanded_board_lanes(&lanes, app.board_lane, expanded_count);
 
     let mut columns = Vec::new();
     let mut selected_line = None;
@@ -1907,6 +1944,30 @@ mod board_layout_tests {
         assert!(!joined.contains("- Idle"));
         assert!(joined.contains("=========================="));
         assert!(joined.contains("--------------------------"));
+    }
+
+    #[test]
+    fn board_collapses_empty_lanes_before_lanes_with_agents() {
+        let mut app = board_app(vec![
+            board_agent("working card", AgentState::Working),
+            board_agent("done card", AgentState::Done),
+        ]);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+
+        let (lines, _) = render(&app, 78, 40);
+        let joined = lines
+            .iter()
+            .map(|line| plain(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(joined.contains("w Working (1)"));
+        assert!(joined.contains("v Done (1)"));
+        assert!(joined.contains("! (0)"));
+        assert!(joined.contains("- (0)"));
+        assert!(!joined.contains("! Other"));
+        assert!(!joined.contains("- Idle"));
     }
 
     #[test]

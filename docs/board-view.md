@@ -70,7 +70,7 @@ The renderer chooses how many lanes can be fully expanded from the terminal widt
 - 2 expanded lanes plus 2 collapsed lanes require 78 columns.
 - 1 expanded lane plus 3 collapsed lanes require 54 columns.
 
-When lane focus moves to a collapsed lane, that lane expands and an adjacent lane collapses. The layout prefers the right neighbor; if there is no right neighbor, it uses the left neighbor.
+When lane focus moves to a collapsed lane, that lane expands and another lane collapses. The active lane always stays expanded. Remaining expansion slots prefer lanes that contain agents; lanes with no agents collapse first. The layout otherwise prefers the right neighbor, and then the left neighbor.
 
 ## Two expanded and two collapsed lanes
 
