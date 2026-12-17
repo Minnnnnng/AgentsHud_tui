@@ -65,12 +65,29 @@ rex-agents-tui --no-remote --no-icons
 
 ## Keyboard shortcuts
 
+### List
+
 - `j` / `k` — move selection down / up
 - `g` / `G` — jump to first / last agent
-- `/` — start filtering
+- `/` — focus the search box
 - `Enter` — jump to the selected agent
 - `Tab` / `Shift+Tab` — switch host tabs
 - `q` — quit
+
+### Search
+
+- `/` — focus the search box
+- `Enter` — commit the query and focus the first result; if there are no matches, keep the search box focused
+- `j` / `k` — move through search results after the query is committed
+- `Enter` — jump to the selected search result
+- `/` — refocus the search box from the result list
+- `Tab` / `Shift+Tab` — switch host tabs while editing or browsing results
+- `Ctrl+U` — clear the query
+- `Esc` — clear the query and leave search mode
+
+Empty results show a horizontally centered white cat. Its tail and eyes alternate between the two provided frames every 500ms. One of ten programmer jokes is randomly selected for each empty-result search and stays fixed until the next empty-result search. The animation timer runs only while the empty-result state is active.
+
+While the search box is focused, printable shortcut characters such as `j`, `k`, `r`, `q`, `[`, `]`, and `/` are inserted into the query.
 
 ## Architecture
 

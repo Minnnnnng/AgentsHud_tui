@@ -1,5 +1,20 @@
 use crate::domain::{Agent, Host, HostStatus};
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::time::Instant;
+
+pub const SEARCH_EMPTY_JOKES: [&str; 10] = [
+    "grep checked the void; the void grep'd back.",
+    "0 results, 1 existential exception.",
+    "The cat ate the result set. Classic.",
+    "404: motivation not found.",
+    "Tried `rm -rf typos`; still no matches.",
+    "The index is napping. Please do not disturb.",
+    "NULL walked into a bar. It matched nothing.",
+    "Stack overflow? No. Stack underflow.",
+    "The regex works on my machine.",
+    "This cat only chases bugs, not results.",
+];
 
 #[derive(Clone, Debug)]
 pub struct HostRuntime {
@@ -45,12 +60,18 @@ pub enum Key {
     Text,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchFocus {
+    Input,
+    Results,
+}
+
 #[derive(Debug)]
 pub struct App {
     pub hosts: Vec<HostRuntime>,
     pub selected: usize,
     pub query: String,
-    pub filter_mode: bool,
+    pub search_focus: Option<SearchFocus>,
     pub host_tab: isize,
     pub icons: bool,
     pub notice: Option<String>,
@@ -58,6 +79,8 @@ pub struct App {
     pub notice_seq: u64,
     pub notice_until: Option<Instant>,
     pub spinner: usize,
+    pub search_empty_frame: usize,
+    pub search_empty_joke: usize,
     pub dirty: bool,
     pub force_repaint: bool,
     pub quit: bool,
@@ -69,7 +92,7 @@ impl App {
             hosts,
             selected: 0,
             query: String::new(),
-            filter_mode: false,
+            search_focus: None,
             host_tab: -1,
             icons,
             notice: None,
@@ -77,6 +100,8 @@ impl App {
             notice_seq: 0,
             notice_until: None,
             spinner: 0,
+            search_empty_frame: 0,
+            search_empty_joke: random_search_empty_joke(),
             dirty: true,
             force_repaint: false,
             quit: false,
@@ -101,70 +126,175 @@ impl App {
         self.visible_agents().into_iter().nth(self.selected)
     }
 
+    pub fn search_input_focused(&self) -> bool {
+        self.search_focus == Some(SearchFocus::Input)
+    }
+
+    pub fn search_results_focused(&self) -> bool {
+        self.search_focus == Some(SearchFocus::Results)
+    }
+
+    pub fn search_active(&self) -> bool {
+        self.search_focus.is_some()
+    }
+
+    pub fn search_has_no_results(&self) -> bool {
+        if self.search_focus.is_none() || self.query.trim().is_empty() {
+            return false;
+        }
+        self.hosts.iter().any(|runtime| {
+            runtime.loaded
+                && runtime.host.status == HostStatus::Online
+                && (self.host_tab < 0
+                    || self.host_tab as usize == self.host_index(runtime.host.id.as_str()))
+        }) && !self.has_matching_agents()
+    }
+
+    fn has_matching_agents(&self) -> bool {
+        let query = self.query.trim().to_ascii_lowercase();
+        self.hosts
+            .iter()
+            .filter(|runtime| {
+                self.host_tab < 0
+                    || self.host_tab as usize == self.host_index(runtime.host.id.as_str())
+            })
+            .flat_map(|runtime| runtime.agents.iter())
+            .any(|agent| query.is_empty() || agent.search_key.contains(query.as_str()))
+    }
+
+    pub fn advance_search_empty_animation(&mut self) {
+        self.search_empty_frame = (self.search_empty_frame + 1) % 2;
+        self.dirty = true;
+    }
+
+    pub fn shuffle_search_empty_joke(&mut self) {
+        self.search_empty_joke = random_search_empty_joke();
+        self.dirty = true;
+    }
+
+    pub fn search_empty_joke_line(&self) -> &'static str {
+        SEARCH_EMPTY_JOKES
+            .get(self.search_empty_joke)
+            .copied()
+            .unwrap_or(SEARCH_EMPTY_JOKES[0])
+    }
+
+    pub fn reset_search_empty_animation(&mut self) {
+        if self.search_empty_frame != 0 {
+            self.search_empty_frame = 0;
+            self.dirty = true;
+        }
+    }
+
     pub fn handle_key(&mut self, key: Key, text: &str) {
-        match (self.filter_mode, key) {
+        match (self.search_focus, key) {
             (_, Key::Quit) => self.quit = true,
-            (true, Key::ExitFilter) => {
-                self.filter_mode = false;
-                self.query.clear();
-                self.selected = 0;
-                self.dirty = true;
-            }
-            (true, Key::Confirm) => {
-                self.filter_mode = false;
-                self.dirty = true;
-            }
-            (true, Key::Backspace) => {
+            (Some(SearchFocus::Input), Key::ExitFilter) => self.exit_search(),
+            (Some(SearchFocus::Input), Key::Confirm) => self.commit_search(),
+            (Some(SearchFocus::Input), Key::Backspace) => {
                 if let Some((idx, _)) = self.query.char_indices().last() {
                     self.query.truncate(idx);
-                }
-                self.selected = 0;
-                self.dirty = true;
-            }
-            (true, Key::Clear) => {
-                self.query.clear();
-                self.selected = 0;
-                self.dirty = true;
-            }
-            (true, Key::Text) => {
-                self.query.push_str(text);
-                self.selected = 0;
-                self.dirty = true;
-            }
-            (false, Key::Up) => {
-                if self.selected > 0 {
-                    self.selected -= 1;
+                    self.selected = 0;
                     self.dirty = true;
                 }
             }
-            (false, Key::Down) => {
-                self.selected += 1;
-                self.clamp_selection();
-            }
-            (false, Key::First) => {
-                self.selected = 0;
-                self.dirty = true;
-            }
-            (false, Key::Last) => {
-                let len = self.visible_agents().len();
-                self.selected = len.saturating_sub(1);
-                self.dirty = true;
-            }
-            (false, Key::EnterFilter) => {
-                self.filter_mode = true;
-                self.dirty = true;
-            }
-            (false, Key::ExitFilter) => {
+            (Some(SearchFocus::Input), Key::Clear) => {
                 if !self.query.is_empty() {
                     self.query.clear();
                     self.selected = 0;
                     self.dirty = true;
                 }
             }
-            (false, Key::NextHost) => self.cycle_host(1),
-            (false, Key::PrevHost) => self.cycle_host(-1),
-            (false, Key::Refresh) => self.dirty = true,
-            (false, Key::Jump) => {
+            (Some(SearchFocus::Input), Key::NextHost) => self.cycle_host(1),
+            (Some(SearchFocus::Input), Key::PrevHost) => self.cycle_host(-1),
+            (Some(SearchFocus::Input), Key::Text) => {
+                if !text.is_empty() {
+                    self.query.push_str(text);
+                    self.selected = 0;
+                    self.dirty = true;
+                }
+            }
+            (Some(SearchFocus::Results), Key::ExitFilter) => self.exit_search(),
+            (Some(SearchFocus::Results), Key::EnterFilter) => {
+                self.search_focus = Some(SearchFocus::Input);
+                self.dirty = true;
+            }
+            (Some(SearchFocus::Results), Key::Up) => {
+                if self.selected > 0 {
+                    self.selected -= 1;
+                    self.dirty = true;
+                }
+            }
+            (Some(SearchFocus::Results), Key::Down) => {
+                let max = self.visible_agents().len().saturating_sub(1);
+                if self.selected < max {
+                    self.selected += 1;
+                    self.dirty = true;
+                }
+            }
+            (Some(SearchFocus::Results), Key::First) => {
+                if self.selected != 0 {
+                    self.selected = 0;
+                    self.dirty = true;
+                }
+            }
+            (Some(SearchFocus::Results), Key::Last) => {
+                let last = self.visible_agents().len().saturating_sub(1);
+                if self.selected != last {
+                    self.selected = last;
+                    self.dirty = true;
+                }
+            }
+            (Some(SearchFocus::Results), Key::NextHost) => self.cycle_host(1),
+            (Some(SearchFocus::Results), Key::PrevHost) => self.cycle_host(-1),
+            (Some(SearchFocus::Results), Key::Refresh) => {
+                self.dirty = true;
+                self.force_repaint = true;
+            }
+            (None, Key::Up) => {
+                if self.selected > 0 {
+                    self.selected -= 1;
+                    self.dirty = true;
+                }
+            }
+            (None, Key::Down) => {
+                let max = self.visible_agents().len().saturating_sub(1);
+                if self.selected < max {
+                    self.selected += 1;
+                    self.dirty = true;
+                }
+            }
+            (None, Key::First) => {
+                if self.selected != 0 {
+                    self.selected = 0;
+                    self.dirty = true;
+                }
+            }
+            (None, Key::Last) => {
+                let last = self.visible_agents().len().saturating_sub(1);
+                if self.selected != last {
+                    self.selected = last;
+                    self.dirty = true;
+                }
+            }
+            (None, Key::EnterFilter) => {
+                self.search_focus = Some(SearchFocus::Input);
+                self.dirty = true;
+            }
+            (None, Key::ExitFilter) => {
+                if !self.query.is_empty() {
+                    self.query.clear();
+                    self.selected = 0;
+                    self.dirty = true;
+                }
+            }
+            (None, Key::NextHost) => self.cycle_host(1),
+            (None, Key::PrevHost) => self.cycle_host(-1),
+            (None, Key::Refresh) => {
+                self.dirty = true;
+                self.force_repaint = true;
+            }
+            (None, Key::Jump) => {
                 self.set_notice("Jumping…", false, Some(8));
             }
             _ => {}
@@ -172,11 +302,34 @@ impl App {
         self.clamp_selection();
     }
 
+    fn commit_search(&mut self) {
+        if self.query.trim().is_empty() {
+            self.exit_search();
+            return;
+        }
+        if self.visible_agents().is_empty() {
+            self.selected = 0;
+            return;
+        }
+        self.search_focus = Some(SearchFocus::Results);
+        self.selected = 0;
+        self.dirty = true;
+    }
+
+    fn exit_search(&mut self) {
+        self.search_focus = None;
+        self.query.clear();
+        self.selected = 0;
+        self.dirty = true;
+    }
+
     pub fn cycle_host(&mut self, direction: isize) {
         if self.hosts.is_empty() {
             self.host_tab = -1;
             return;
         }
+        let prev_tab = self.host_tab;
+        let prev_selected = self.selected;
         let max = self.hosts.len() as isize;
         if self.host_tab < 0 {
             self.host_tab = if direction > 0 { 0 } else { max - 1 };
@@ -187,8 +340,13 @@ impl App {
             }
         }
         self.selected = 0;
-        self.dirty = true;
-        self.force_repaint = true;
+        if self.host_tab != prev_tab || self.selected != prev_selected {
+            self.dirty = true;
+        }
+        if self.search_results_focused() && self.search_has_no_results() {
+            self.search_focus = Some(SearchFocus::Input);
+            self.dirty = true;
+        }
     }
 
     pub fn clamp_selection(&mut self) {
@@ -199,6 +357,37 @@ impl App {
                 self.selected = new;
                 self.dirty = true;
             }
+        }
+    }
+
+    fn reconcile_selection(&mut self, preferred_id: Option<&str>) {
+        let len = self.visible_agents().len();
+        if len == 0 {
+            self.selected = 0;
+            if self.search_results_focused() && !self.query.trim().is_empty() {
+                self.search_focus = Some(SearchFocus::Input);
+                self.dirty = true;
+            }
+            return;
+        }
+
+        if let Some(id) = preferred_id {
+            if let Some(index) = self
+                .visible_agents()
+                .iter()
+                .position(|agent| agent.id == id)
+            {
+                if self.selected != index {
+                    self.selected = index;
+                    self.dirty = true;
+                }
+                return;
+            }
+        }
+
+        if self.selected >= len {
+            self.selected = 0;
+            self.dirty = true;
         }
     }
 
@@ -236,6 +425,7 @@ impl App {
     }
 
     pub fn update_agents(&mut self, host_id: &str, agents: Vec<Agent>, error: Option<String>) {
+        let preferred_id = self.selected_agent().map(|agent| agent.id);
         let Some(runtime) = self
             .hosts
             .iter_mut()
@@ -244,31 +434,53 @@ impl App {
             return;
         };
         runtime.inflight = false;
+        let mut changed = false;
         match error {
             Some(error) => {
                 runtime.failures += 1;
-                runtime.host.error = Some(error);
+                if runtime.host.error.as_deref() != Some(error.as_str()) {
+                    runtime.host.error = Some(error);
+                    changed = true;
+                }
                 let offline = runtime.host.local || runtime.failures >= 2;
                 if offline {
-                    runtime.host.status = HostStatus::Offline;
-                    runtime.agents.clear();
+                    if runtime.host.status != HostStatus::Offline {
+                        runtime.host.status = HostStatus::Offline;
+                        changed = true;
+                    }
+                    if !runtime.agents.is_empty() {
+                        runtime.agents.clear();
+                        changed = true;
+                    }
                 }
             }
             None => {
                 runtime.failures = 0;
-                runtime.loaded = true;
+                if !runtime.loaded {
+                    runtime.loaded = true;
+                    changed = true;
+                }
                 runtime.cold = false;
-                runtime.host.status = HostStatus::Online;
-                runtime.host.error = None;
-                runtime.agents = agents;
+                if runtime.host.status != HostStatus::Online {
+                    runtime.host.status = HostStatus::Online;
+                    changed = true;
+                }
+                if runtime.host.error.take().is_some() {
+                    changed = true;
+                }
+                if runtime.agents != agents {
+                    runtime.agents = agents;
+                    changed = true;
+                }
             }
         }
         if runtime.pending {
             runtime.pending = false;
         }
-        self.clamp_selection();
-        self.dirty = true;
-        self.force_repaint = true;
+        self.reconcile_selection(preferred_id.as_deref());
+        if changed {
+            self.dirty = true;
+        }
     }
 
     pub fn take_dirty(&mut self) -> bool {
@@ -285,6 +497,10 @@ impl App {
             .position(|runtime| runtime.host.id == id)
             .unwrap_or(usize::MAX)
     }
+}
+
+fn random_search_empty_joke() -> usize {
+    (RandomState::new().build_hasher().finish() as usize) % SEARCH_EMPTY_JOKES.len()
 }
 
 #[cfg(test)]
@@ -327,11 +543,252 @@ mod tests {
         }
     }
 
+    fn agent_with_id(id: &str) -> Agent {
+        let mut result = agent();
+        result.id = id.into();
+        result.search_key = format!("project {}", id);
+        result
+    }
+
     #[test]
-    fn agent_updates_force_a_full_repaint() {
+    fn agent_updates_only_mark_dirty_on_change_without_force_repaint() {
+        let mut app = App::new(vec![HostRuntime::new(Host::local("laptop"))], true);
+        assert!(app.take_dirty());
+
+        app.update_agents("local", vec![agent()], None);
+        assert!(app.take_dirty());
+        assert!(!app.take_force_repaint());
+
+        app.update_agents("local", vec![agent()], None);
+        assert!(!app.take_dirty());
+        assert!(!app.take_force_repaint());
+
+        let mut updated = agent();
+        updated.title = "updated card".into();
+        app.update_agents("local", vec![updated], None);
+        assert!(app.take_dirty());
+        assert!(!app.take_force_repaint());
+    }
+
+    #[test]
+    fn manual_refresh_sets_force_repaint_and_noop_update_preserves_it() {
         let mut app = App::new(vec![HostRuntime::new(Host::local("laptop"))], true);
         app.update_agents("local", vec![agent()], None);
+        let _ = app.take_dirty();
+        let _ = app.take_force_repaint();
+
+        app.handle_key(Key::Refresh, "");
+        app.update_agents("local", vec![agent()], None);
+
+        assert!(app.take_dirty());
         assert!(app.take_force_repaint());
+    }
+
+    #[test]
+    fn cycle_host_uses_incremental_repaint() {
+        let mut app = App::new(
+            vec![
+                HostRuntime::new(Host::local("laptop")),
+                HostRuntime::new(Host::remote("mini")),
+            ],
+            true,
+        );
+        let _ = app.take_dirty();
+
+        app.cycle_host(1);
+        assert!(app.take_dirty());
         assert!(!app.take_force_repaint());
+    }
+
+    #[test]
+    fn boundary_navigation_does_not_mark_dirty() {
+        let mut app = App::new(vec![HostRuntime::new(Host::local("laptop"))], true);
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::Up, "");
+        app.handle_key(Key::First, "");
+        app.handle_key(Key::Down, "");
+        app.handle_key(Key::Last, "");
+        assert!(!app.take_dirty());
+
+        app.update_agents("local", vec![agent()], None);
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::Up, "");
+        app.handle_key(Key::First, "");
+        app.handle_key(Key::Down, "");
+        app.handle_key(Key::Last, "");
+        assert!(!app.take_dirty());
+    }
+    #[test]
+    fn committed_search_moves_focus_to_results_and_selects_the_first_match() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![agent_with_id("first"), agent_with_id("second")];
+        let mut app = App::new(vec![runtime], true);
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::EnterFilter, "");
+        app.handle_key(Key::Text, "project");
+        app.handle_key(Key::Confirm, "");
+
+        assert_eq!(app.search_focus, Some(SearchFocus::Results));
+        assert_eq!(app.query, "project");
+        assert_eq!(app.selected, 0);
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("first".into())
+        );
+    }
+
+    #[test]
+    fn empty_search_keeps_input_focus() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        runtime.agents = vec![agent()];
+        let mut app = App::new(vec![runtime], true);
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::EnterFilter, "");
+        app.handle_key(Key::Text, "missing");
+        app.handle_key(Key::Confirm, "");
+
+        assert_eq!(app.search_focus, Some(SearchFocus::Input));
+        assert!(app.search_has_no_results());
+        assert_eq!(app.selected, 0);
+    }
+
+    #[test]
+    fn whitespace_only_search_exits_search_mode() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![agent()];
+        let mut app = App::new(vec![runtime], true);
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::EnterFilter, "");
+        app.handle_key(Key::Text, "   ");
+        app.handle_key(Key::Confirm, "");
+
+        assert_eq!(app.search_focus, None);
+        assert!(app.query.is_empty());
+    }
+
+    #[test]
+    fn slash_refocuses_the_search_box_from_results() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![agent()];
+        let mut app = App::new(vec![runtime], true);
+        app.handle_key(Key::EnterFilter, "");
+        app.handle_key(Key::Text, "project");
+        app.handle_key(Key::Confirm, "");
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::EnterFilter, "");
+
+        assert_eq!(app.search_focus, Some(SearchFocus::Input));
+        assert!(app.take_dirty());
+    }
+
+    #[test]
+    fn search_results_become_empty_after_refresh_and_return_focus_to_input() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![agent()];
+        let mut app = App::new(vec![runtime], true);
+        app.handle_key(Key::EnterFilter, "");
+        app.handle_key(Key::Text, "project");
+        app.handle_key(Key::Confirm, "");
+        let _ = app.take_dirty();
+
+        app.update_agents("local", Vec::new(), None);
+
+        assert_eq!(app.search_focus, Some(SearchFocus::Input));
+        assert!(app.search_has_no_results());
+        assert!(app.take_dirty());
+    }
+
+    #[test]
+    fn tab_switches_host_while_search_input_is_focused() {
+        let mut first = HostRuntime::new(Host::local("laptop"));
+        first.loaded = true;
+        first.agents = vec![agent()];
+        let mut second = HostRuntime::new(Host::remote("mini"));
+        second.host.status = HostStatus::Online;
+        second.loaded = true;
+        let mut app = App::new(vec![first, second], true);
+        app.query = "project".into();
+        app.search_focus = Some(SearchFocus::Input);
+
+        app.handle_key(Key::NextHost, "");
+
+        assert_eq!(app.host_tab, 0);
+        assert_eq!(app.search_focus, Some(SearchFocus::Input));
+        assert_eq!(app.query, "project");
+    }
+
+    #[test]
+    fn switching_to_an_empty_host_returns_search_focus_to_input() {
+        let mut local = HostRuntime::new(Host::local("laptop"));
+        local.loaded = true;
+        local.agents = vec![agent()];
+        let mut remote = HostRuntime::new(Host::remote("mini"));
+        remote.host.status = HostStatus::Online;
+        remote.loaded = true;
+        let mut app = App::new(vec![local, remote], true);
+        app.query = "project".into();
+        app.search_focus = Some(SearchFocus::Results);
+
+        app.cycle_host(1);
+        app.cycle_host(1);
+
+        assert_eq!(app.search_focus, Some(SearchFocus::Input));
+        assert!(app.search_has_no_results());
+    }
+
+    #[test]
+    fn search_empty_animation_advances_and_resets() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        runtime.agents = vec![agent()];
+        let mut app = App::new(vec![runtime], true);
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::EnterFilter, "");
+        app.handle_key(Key::Text, "missing");
+        app.advance_search_empty_animation();
+        assert_eq!(app.search_empty_frame, 1);
+        assert!(app.take_dirty());
+        app.advance_search_empty_animation();
+        assert_eq!(app.search_empty_frame, 0);
+
+        app.handle_key(Key::ExitFilter, "");
+        app.reset_search_empty_animation();
+        assert_eq!(app.search_empty_frame, 0);
+    }
+
+    #[test]
+    fn refresh_preserves_selected_agent_id_when_order_changes() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        let first = agent_with_id("first");
+        let second = agent_with_id("second");
+        runtime.agents = vec![first.clone(), second.clone()];
+        let mut app = App::new(vec![runtime], true);
+        app.update_agents("local", vec![first, second], None);
+        let _ = app.take_dirty();
+
+        app.handle_key(Key::Down, "");
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("second".into())
+        );
+
+        app.update_agents(
+            "local",
+            vec![agent_with_id("second"), agent_with_id("first")],
+            None,
+        );
+
+        assert_eq!(
+            app.selected_agent().map(|agent| agent.id),
+            Some("second".into())
+        );
     }
 }

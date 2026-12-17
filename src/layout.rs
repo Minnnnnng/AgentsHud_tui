@@ -22,64 +22,65 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
                     .unwrap_or(usize::MAX)
     });
 
-    for runtime in hosts {
-        let agents = filtered_agents(runtime.agents.as_slice(), &app.query);
-        let show_header = app.hosts.len() > 1 || runtime.host.status != HostStatus::Online;
-        if app.host_tab < 0
-            && app.hosts.len() > 1
-            && runtime.host.status == HostStatus::Online
-            && agents.is_empty()
-        {
-            continue;
-        }
-        if rendered_host {
-            body.push(format!(
-                " {}",
-                styled(&"╌".repeat(width.saturating_sub(2)), "\x1b[38;5;245m",)
-            ));
-            body.push(String::new());
-        }
-        rendered_host = true;
-        if show_header {
-            body.push(host_header(app, runtime));
-        }
-        if runtime.host.status == HostStatus::Offline {
-            body.push(format!(" ! Rex couldn't reach {}", runtime.host.label));
-            if let Some(error) = &runtime.host.error {
-                body.push(format!("   {}", error));
+    if app.search_has_no_results() {
+        push_search_empty_cat(&mut body, app, width);
+    } else {
+        for runtime in hosts {
+            let agents = filtered_agents(runtime.agents.as_slice(), &app.query);
+            let show_header = app.hosts.len() > 1 || runtime.host.status != HostStatus::Online;
+            if app.host_tab < 0
+                && app.hosts.len() > 1
+                && runtime.host.status == HostStatus::Online
+                && agents.is_empty()
+            {
+                continue;
             }
-            continue;
-        }
-        if runtime.host.status == HostStatus::Connecting && !runtime.loaded {
-            body.push(format!(" / Connecting to {}…", runtime.host.label));
-            continue;
-        }
-        if agents.is_empty() {
-            if app.query.is_empty() {
-                body.push(" ● No coding agents running".into());
-                body.push("   Launch pi, claude, or codex in any Rex pane.".into());
-            } else {
-                body.push(" / No matching agents".into());
-                body.push("   Try another project, agent, or host.".into());
-            }
-            continue;
-        }
-
-        for session in group_sessions(&agents) {
-            body.push(format!(" {}", styled(&session.label, "\x1b[38;5;245m")));
-            for project in session.projects {
+            if rendered_host {
                 body.push(format!(
-                    " {} {}",
-                    styled(project_icon(app), "\x1b[38;5;220m"),
-                    project_line(&project)
+                    " {}",
+                    styled(&"╌".repeat(width.saturating_sub(2)), "\x1b[38;5;245m",)
                 ));
-                for agent in project.agents {
-                    let start = body.len();
-                    render_agent_card(app, agent, &selected_agent, width, &mut body);
-                    if Some(agent.id.as_str())
-                        == selected_agent.as_ref().map(|agent| agent.id.as_str())
-                    {
-                        selected_line = Some(start);
+                body.push(String::new());
+            }
+            rendered_host = true;
+            if show_header {
+                body.push(host_header(app, runtime));
+            }
+            if runtime.host.status == HostStatus::Offline {
+                body.push(format!(" ! Rex couldn't reach {}", runtime.host.label));
+                if let Some(error) = &runtime.host.error {
+                    body.push(format!("   {}", error));
+                }
+                continue;
+            }
+            if runtime.host.status == HostStatus::Connecting && !runtime.loaded {
+                body.push(format!(" / Connecting to {}…", runtime.host.label));
+                continue;
+            }
+            if agents.is_empty() {
+                if app.query.trim().is_empty() {
+                    body.push(" ● No coding agents running".into());
+                    body.push("   Launch pi, claude, or codex in any Rex pane.".into());
+                }
+                continue;
+            }
+
+            for session in group_sessions(&agents) {
+                body.push(format!(" {}", styled(&session.label, "\x1b[38;5;245m")));
+                for project in session.projects {
+                    body.push(format!(
+                        " {} {}",
+                        styled(project_icon(app), "\x1b[38;5;220m"),
+                        project_line(&project)
+                    ));
+                    for agent in project.agents {
+                        let start = body.len();
+                        render_agent_card(app, agent, &selected_agent, width, &mut body);
+                        if Some(agent.id.as_str())
+                            == selected_agent.as_ref().map(|agent| agent.id.as_str())
+                        {
+                            selected_line = Some(start);
+                        }
                     }
                 }
             }
@@ -88,9 +89,9 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
 
     let mut header = header_lines(app, width);
     let footer = footer_lines(app);
-    let available = height.saturating_sub(header.len() + footer.len()).max(1);
+    let available = height.saturating_sub(header.len() + footer.len());
     let start = match selected_line {
-        Some(selected) if selected >= available => selected + 1 - available,
+        Some(selected) if available > 0 && selected >= available => selected + 1 - available,
         _ => 0,
     };
     let visible_body = body
@@ -100,14 +101,55 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
         .map(|line| truncate_line(line, width))
         .collect::<Vec<_>>();
     header.extend(visible_body);
+    while header.len() + footer.len() < height {
+        header.push(String::new());
+    }
     for line in footer {
         header.push(truncate_line(&line, width));
     }
-    while header.len() < height {
-        header.push(String::new());
-    }
     header.truncate(height);
     (header, selected_line.unwrap_or(0))
+}
+
+fn push_search_empty_cat(body: &mut Vec<String>, app: &App, width: usize) {
+    let frame = app.search_empty_frame % 2;
+    let cat: [&str; 5] = if frame == 0 {
+        [
+            r"                       /)",
+            r"              /\___/\ ((",
+            r"              \`@_@'/  ))",
+            r"              {_:Y:.}_//",
+            r"   ----------{_}^-'{_}----------",
+        ]
+    } else {
+        [
+            r"         (\",
+            r"          ))  /\___/\",
+            r"          ((  \`o_o'/",
+            r"           \\_{_:Y:.}",
+            r"   ----------{_}^-'{_}----------",
+        ]
+    };
+
+    let cat_width = cat
+        .iter()
+        .map(|line| visible_width(line))
+        .max()
+        .unwrap_or(0);
+    let left_padding = width.saturating_sub(cat_width) / 2;
+    let padding = " ".repeat(left_padding);
+    let white = "\x1b[38;5;231m\x1b[1m";
+    for line in cat {
+        body.push(format!("{}{}", padding, styled(line, white)));
+    }
+
+    push_centered_text(body, "(404: No matching agents)", width);
+    push_centered_text(body, app.search_empty_joke_line(), width);
+}
+
+fn push_centered_text(body: &mut Vec<String>, text: &str, width: usize) {
+    let padding = " ".repeat(width.saturating_sub(visible_width(text)) / 2);
+    body.push(format!("{}{}", padding, text));
 }
 
 fn header_lines(app: &App, width: usize) -> Vec<String> {
@@ -166,7 +208,7 @@ fn header_lines(app: &App, width: usize) -> Vec<String> {
         two_column(&left, &right, width.saturating_sub(1)),
         format!(" {}", tabs),
     ];
-    if app.filter_mode {
+    if app.search_active() {
         lines.extend(search_box_lines(app, width));
     }
     lines
@@ -174,15 +216,24 @@ fn header_lines(app: &App, width: usize) -> Vec<String> {
 
 fn search_box_lines(app: &App, width: usize) -> Vec<String> {
     let inner_width = width.saturating_sub(6).max(10);
-    let border = "\x1b[38;5;39m\x1b[1m";
-    let top = styled(&format!("╭{}╮", "─".repeat(inner_width + 2)), border);
-    let query = if app.query.is_empty() {
-        String::new()
+    let input_focused = app.search_input_focused();
+    let border = if input_focused {
+        "\x1b[38;5;39m\x1b[1m"
     } else {
-        app.query.clone()
+        "\x1b[38;5;245m"
     };
-    let cursor = styled("▏", border);
+    let top = styled(&format!("╭{}╮", "─".repeat(inner_width + 2)), border);
     let magnify = if app.icons { "\u{f0349}" } else { "/" };
+    let cursor_width = usize::from(input_focused);
+    let query_width = inner_width
+        .saturating_sub(visible_width(magnify) + 1 + cursor_width)
+        .max(1);
+    let query = truncate_title(&app.query, query_width);
+    let cursor = if input_focused {
+        styled("▏", border)
+    } else {
+        String::new()
+    };
     let text = format!("{} {}", magnify, query);
     let text = styled(&text, border);
     let middle = format!(
@@ -244,19 +295,58 @@ fn footer_lines(app: &App) -> Vec<String> {
     }
     let key = |text: &str| styled(text, "\x1b[38;5;231m");
     let gray = |text: &str| styled(text, "\x1b[38;5;245m");
-    lines.push(format!(
-        "{} {} · {} {} · {} {} · {} {} · {} {}",
-        key("j/k"),
-        gray("move"),
-        key("enter"),
-        gray("jump"),
-        key("/"),
-        gray("filter"),
-        key("tab"),
-        gray("host"),
-        key("q"),
-        gray("quit"),
-    ));
+    let shortcuts = if app.search_input_focused() && app.search_has_no_results() {
+        format!(
+            "{} {} · {} {} · {} {}",
+            key("esc"),
+            gray("exit"),
+            key("ctrl-u"),
+            gray("clear"),
+            key("tab"),
+            gray("host")
+        )
+    } else if app.search_input_focused() {
+        format!(
+            "{} {} · {} {} · {} {} · {} {}",
+            key("enter"),
+            gray("search"),
+            key("esc"),
+            gray("exit"),
+            key("ctrl-u"),
+            gray("clear"),
+            key("tab"),
+            gray("host")
+        )
+    } else if app.search_results_focused() {
+        format!(
+            "{} {} · {} {} · {} {} · {} {} · {} {}",
+            key("j/k"),
+            gray("move"),
+            key("enter"),
+            gray("jump"),
+            key("/"),
+            gray("search"),
+            key("esc"),
+            gray("exit"),
+            key("tab"),
+            gray("host")
+        )
+    } else {
+        format!(
+            "{} {} · {} {} · {} {} · {} {} · {} {}",
+            key("j/k"),
+            gray("move"),
+            key("enter"),
+            gray("jump"),
+            key("/"),
+            gray("filter"),
+            key("tab"),
+            gray("host"),
+            key("q"),
+            gray("quit")
+        )
+    };
+    lines.push(shortcuts);
     lines
 }
 
@@ -351,7 +441,7 @@ fn render_agent_card(
         &state_pill(app, agent),
         inner_width,
     );
-    let second_line = styled(&agent.title, "\x1b[1m");
+    let second_line = styled(&truncate_title(&agent.title, inner_width), "\x1b[1m");
     let note = if (agent.state == AgentState::Blocked || agent.state == AgentState::Error)
         && !agent.msg.is_empty()
     {
@@ -501,6 +591,32 @@ fn two_column(left: &str, right: &str, width: usize) -> String {
     format!("{}{}{}", left, " ".repeat(padding), right)
 }
 
+fn truncate_title(title: &str, width: usize) -> String {
+    if visible_width(title) <= width {
+        return title.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    if width == 1 {
+        return "…".to_string();
+    }
+
+    let limit = width - 1;
+    let mut result = String::new();
+    let mut visible = 0;
+    for ch in title.chars() {
+        let char_width = ch.width().unwrap_or(0);
+        if visible + char_width > limit {
+            break;
+        }
+        result.push(ch);
+        visible += char_width;
+    }
+    result.push('…');
+    result
+}
+
 fn visible_width(line: &str) -> usize {
     let mut visible = 0;
     let mut in_escape = false;
@@ -559,12 +675,29 @@ fn state_pill(app: &App, agent: &Agent) -> String {
         format!("{} {}", icon, text)
     };
     match agent.state {
-        AgentState::Blocked => styled(&label, "\x1b[48;5;214m\x1b[38;5;16m\x1b[1m"),
+        AgentState::Blocked => blocked_pill(app, &label),
         AgentState::Error => styled(&label, "\x1b[38;5;203m\x1b[1m"),
         AgentState::Done => styled(&label, "\x1b[38;5;42m"),
         AgentState::Working => styled(&label, "\x1b[38;5;39m\x1b[1m"),
         AgentState::Idle => styled(&label, "\x1b[38;5;245m"),
         AgentState::Unknown => styled(&label, "\x1b[38;5;240m"),
+    }
+}
+
+fn blocked_pill(app: &App, label: &str) -> String {
+    let body = styled(
+        &format!(" {} ", label),
+        "\x1b[48;5;214m\x1b[38;5;16m\x1b[1m",
+    );
+    if app.icons {
+        format!(
+            "{}{}{}",
+            styled("\u{e0b6}", "\x1b[38;5;214m"),
+            body,
+            styled("\u{e0b4}", "\x1b[38;5;214m")
+        )
+    } else {
+        body
     }
 }
 
@@ -585,7 +718,7 @@ fn state_icon(app: &App, agent: &Agent) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{App, HostRuntime};
+    use crate::app::{App, HostRuntime, SearchFocus};
     use crate::domain::{Agent, AgentState, Host, SortKeys};
 
     pub(crate) fn test_agent(title: &str) -> Agent {
@@ -672,6 +805,65 @@ mod tests {
             lines[0].contains("Agents"),
             "first header line must keep the Agents title: {:?}",
             lines[0]
+        );
+    }
+
+    #[test]
+    fn shortcuts_stay_on_the_last_line_when_content_is_short() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![test_agent("card")];
+        let app = App::new(vec![runtime], true);
+        let (lines, _) = render(&app, 100, 30);
+
+        assert_eq!(lines.len(), 30);
+        assert!(
+            lines
+                .last()
+                .is_some_and(|line| line.contains("j/k") && line.contains("quit")),
+            "shortcuts should be pinned to the final line: {:?}",
+            lines.last()
+        );
+    }
+
+    #[test]
+    fn shortcuts_stay_on_the_last_line_in_minimum_height_filter_mode() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![test_agent("card")];
+        let mut app = App::new(vec![runtime], true);
+        app.search_focus = Some(SearchFocus::Input);
+        let (lines, _) = render(&app, 100, 6);
+
+        assert_eq!(lines.len(), 6);
+        assert!(
+            lines
+                .last()
+                .is_some_and(|line| line.contains("enter") && line.contains("search")),
+            "search-input shortcuts should remain visible at minimum height: {:?}",
+            lines.last()
+        );
+    }
+
+    #[test]
+    fn long_card_titles_are_truncated_to_one_line() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![test_agent(&"x".repeat(200))];
+        let app = App::new(vec![runtime], true);
+        let (lines, _) = render(&app, 60, 20);
+
+        let top = lines
+            .iter()
+            .position(|line| line.contains('╭'))
+            .expect("card top border");
+        let second = &lines[top + 2];
+        assert_eq!(
+            visible_width(second),
+            59,
+            "long title should be truncated without changing the card width: {:?}",
+            second
+        );
+        assert!(
+            second.contains('…'),
+            "long title should end with an ellipsis"
         );
     }
 
@@ -778,6 +970,28 @@ mod working_tests {
     use crate::domain::Host;
 
     #[test]
+    fn blocked_card_uses_a_padded_capsule_with_powerline_caps() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        let mut agent = super::tests::test_agent("blocked");
+        agent.state = AgentState::Blocked;
+        runtime.agents = vec![agent];
+        let app = App::new(vec![runtime], true);
+        let agent = &app.hosts[0].agents[0];
+        let pill = state_pill(&app, agent);
+
+        assert!(
+            pill.contains("\x1b[48;5;214m\x1b[38;5;16m\x1b[1m \u{f033e} Blocked "),
+            "blocked pill should have padded background: {:?}",
+            pill
+        );
+        assert!(
+            pill.contains("\u{e0b6}") && pill.contains("\u{e0b4}"),
+            "blocked pill should use rounded powerline caps: {:?}",
+            pill
+        );
+    }
+
+    #[test]
     fn working_card_uses_the_current_spinner_frame() {
         let mut runtime = HostRuntime::new(Host::local("laptop"));
         let mut agent = super::tests::test_agent("card");
@@ -873,7 +1087,7 @@ mod margin_tests {
 #[cfg(test)]
 mod search_tests {
     use super::*;
-    use crate::app::{App, HostRuntime};
+    use crate::app::{App, HostRuntime, SearchFocus, SEARCH_EMPTY_JOKES};
     use crate::domain::Host;
 
     #[test]
@@ -881,7 +1095,7 @@ mod search_tests {
         let mut runtime = HostRuntime::new(Host::local("laptop"));
         runtime.agents = vec![super::tests::test_agent("card")];
         let mut app = App::new(vec![runtime], true);
-        app.filter_mode = true;
+        app.search_focus = Some(SearchFocus::Input);
         app.query = "rex".into();
         let (lines, _) = render(&app, 100, 30);
 
@@ -897,6 +1111,111 @@ mod search_tests {
                 line
             );
         }
+    }
+
+    #[test]
+    fn committed_search_keeps_box_without_cursor_and_shows_result_shortcuts() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![super::tests::test_agent("card")];
+        let mut app = App::new(vec![runtime], true);
+        app.search_focus = Some(SearchFocus::Results);
+        app.query = "rex".into();
+        let (lines, _) = render(&app, 100, 30);
+
+        assert!(
+            lines[3].contains("rex"),
+            "committed query should remain visible"
+        );
+        assert!(
+            !lines[3].contains('▏'),
+            "unfocused search box should not show a cursor"
+        );
+        assert!(lines
+            .last()
+            .is_some_and(|line| line.contains("j/k") && line.contains("jump")));
+    }
+
+    #[test]
+    fn empty_search_renders_one_global_empty_prompt() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        runtime.agents = vec![super::tests::test_agent("card")];
+        let mut app = App::new(vec![runtime], true);
+        app.search_focus = Some(SearchFocus::Input);
+        app.query = "missing".into();
+        let (lines, _) = render(&app, 100, 30);
+
+        let empty_count = lines
+            .iter()
+            .filter(|line| line.contains("No matching agents"))
+            .count();
+        assert_eq!(
+            empty_count, 1,
+            "search empty prompt should be global: {:?}",
+            lines
+        );
+        let footer = lines.last().expect("footer");
+        assert!(footer.contains("esc") && footer.contains("exit"));
+        assert!(footer.contains("ctrl-u") && footer.contains("clear"));
+        assert!(
+            !footer.contains("enter"),
+            "empty search cannot commit a result"
+        );
+    }
+
+    #[test]
+    fn empty_search_uses_centered_white_cat_random_joke_and_two_tail_frames() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        runtime.agents = vec![super::tests::test_agent("card")];
+        let mut app = App::new(vec![runtime], true);
+        app.search_focus = Some(SearchFocus::Input);
+        app.query = "missing".into();
+        let (first, _) = render(&app, 100, 30);
+
+        let head = first
+            .iter()
+            .find(|line| line.contains(r"/\___/\ ("))
+            .expect("right-tail cat head");
+        assert!(head.contains("\x1b[38;5;231m"));
+        assert!(head.starts_with(&" ".repeat(34)));
+        let eye = first
+            .iter()
+            .find(|line| line.contains("@_@"))
+            .expect("cat eyes");
+        assert!(eye.starts_with(&" ".repeat(34)));
+        assert!(first.iter().any(|line| line.contains("No matching agents")));
+        assert!(SEARCH_EMPTY_JOKES.contains(&app.search_empty_joke_line()));
+
+        app.search_empty_frame = 1;
+        let (second, _) = render(&app, 100, 30);
+        let head = second
+            .iter()
+            .find(|line| line.contains(r"))  /\___/\"))
+            .expect("left-tail cat head");
+        assert!(head.contains("\x1b[38;5;231m"));
+        assert!(head.starts_with(&" ".repeat(34)));
+        let eye = second
+            .iter()
+            .find(|line| line.contains("o_o"))
+            .expect("cat eyes");
+        assert!(eye.starts_with(&" ".repeat(34)));
+    }
+
+    #[test]
+    fn focused_search_shows_input_shortcuts_instead_of_navigation_shortcuts() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![super::tests::test_agent("card")];
+        let mut app = App::new(vec![runtime], true);
+        app.search_focus = Some(SearchFocus::Input);
+        app.query = "rex".into();
+        let (lines, _) = render(&app, 100, 30);
+
+        let footer = lines.last().expect("footer");
+        assert!(footer.contains("enter") && footer.contains("search"));
+        assert!(footer.contains("ctrl-u") && footer.contains("clear"));
+        assert!(!footer.contains("j/k"));
+        assert!(!footer.contains("jump"));
     }
 
     #[test]
@@ -944,7 +1263,7 @@ mod search_tests {
 #[cfg(test)]
 mod duplicate_input_tests {
     use super::*;
-    use crate::app::{App, HostRuntime};
+    use crate::app::{App, HostRuntime, SearchFocus};
     use crate::domain::Host;
 
     #[test]
@@ -952,7 +1271,7 @@ mod duplicate_input_tests {
         let mut runtime = HostRuntime::new(Host::local("laptop"));
         runtime.agents = vec![super::tests::test_agent("card")];
         let mut app = App::new(vec![runtime], true);
-        app.filter_mode = true;
+        app.search_focus = Some(SearchFocus::Input);
         app.query = "rex".into();
         let (lines, _) = render(&app, 100, 30);
 

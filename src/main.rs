@@ -10,7 +10,7 @@ use rex_agents_tui::runtime::{
     install_resize_handler, stdin_fd, take_resize, Reactor, ReactorEvent,
 };
 use rex_agents_tui::settings::load_agent_whitelist;
-use rex_agents_tui::terminal::Terminal;
+use rex_agents_tui::terminal::{encode_frame_diff, Terminal};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::process::Command;
@@ -85,13 +85,23 @@ fn run() -> Result<(), String> {
     let mut size = terminal.size();
     let mut parser = InputParser::new();
     let mut previous = Vec::<String>::new();
+    let mut frame_buf = Vec::<u8>::with_capacity(8192);
     let mut next_refresh = Instant::now() + args.interval;
     let mut event_debounce = None::<Instant>;
     let mut spinner_next = None::<Instant>;
+    let mut search_empty_next = None::<Instant>;
     let mut force_refresh = false;
 
     if app.take_dirty() {
-        draw(&mut terminal, &app, size, &mut previous, true)?;
+        let _ = app.take_force_repaint();
+        draw(
+            &mut terminal,
+            &app,
+            size,
+            &mut previous,
+            &mut frame_buf,
+            true,
+        )?;
     }
 
     loop {
@@ -100,6 +110,9 @@ fn run() -> Result<(), String> {
             deadline = deadline.map(|value| value.min(deadline_value));
         }
         if let Some(deadline_value) = spinner_next {
+            deadline = deadline.map(|value| value.min(deadline_value));
+        }
+        if let Some(deadline_value) = search_empty_next {
             deadline = deadline.map(|value| value.min(deadline_value));
         }
         if let Some(deadline_value) = app.notice_until {
@@ -117,8 +130,8 @@ fn run() -> Result<(), String> {
                         app.quit = true;
                         continue;
                     }
-                    for (key, text) in parser.feed(&bytes[..read]) {
-                        if key == Key::Confirm && !app.filter_mode {
+                    for (key, text) in parser.feed(&bytes[..read], app.search_input_focused()) {
+                        if key == Key::Confirm && app.search_results_focused() {
                             if let Some(agent) = app.selected_agent() {
                                 let notice = jump(
                                     &agent,
@@ -201,6 +214,18 @@ fn run() -> Result<(), String> {
                 None
             };
         }
+        if app.search_has_no_results() {
+            if search_empty_next.is_none() {
+                app.shuffle_search_empty_joke();
+                search_empty_next = Some(now + Duration::from_millis(500));
+            } else if now >= search_empty_next.unwrap() {
+                app.advance_search_empty_animation();
+                search_empty_next = Some(now + Duration::from_millis(500));
+            }
+        } else {
+            search_empty_next = None;
+            app.reset_search_empty_animation();
+        }
         if !app.has_working() {
             spinner_next = None;
         } else if spinner_next.is_none() {
@@ -217,7 +242,14 @@ fn run() -> Result<(), String> {
         }
         if app.take_dirty() {
             let force = app.take_force_repaint();
-            draw(&mut terminal, &app, size, &mut previous, force)?;
+            draw(
+                &mut terminal,
+                &app,
+                size,
+                &mut previous,
+                &mut frame_buf,
+                force,
+            )?;
         }
     }
     Ok(())
@@ -377,25 +409,17 @@ fn draw(
     app: &App,
     size: (usize, usize),
     previous: &mut Vec<String>,
+    output: &mut Vec<u8>,
     force: bool,
 ) -> Result<(), String> {
     let (lines, _) = render(app, size.0, size.1);
-    let mut output = Vec::new();
-    if force || previous.len() != lines.len() {
-        output.extend_from_slice(b"\x1b[H\x1b[2J");
-        for (idx, line) in lines.iter().enumerate() {
-            output.extend_from_slice(format!("\x1b[{};1H\x1b[2K{}", idx + 1, line).as_bytes());
-        }
-    } else {
-        for (idx, (old, new)) in previous.iter().zip(lines.iter()).enumerate() {
-            if old != new {
-                output.extend_from_slice(format!("\x1b[{};1H\x1b[2K{}", idx + 1, new).as_bytes());
-            }
-        }
-    }
+    encode_frame_diff(previous, &lines, force, output);
     *previous = lines;
+    if output.is_empty() {
+        return Ok(());
+    }
     terminal
-        .write(&output)
+        .write(output)
         .map_err(|error| format!("write terminal: {}", error))?;
     terminal
         .flush()
