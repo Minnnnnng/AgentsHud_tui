@@ -129,7 +129,7 @@ fn run() -> Result<(), String> {
             deadline = deadline.map(|value| value.min(deadline_value));
         }
         let events = reactor.wait(deadline)?;
-        for event in events {
+        for event in events.iter().copied() {
             match event {
                 ReactorEvent::Read(fd) if fd == stdin_fd() => {
                     let mut bytes = [0; 1024];
@@ -144,7 +144,7 @@ fn run() -> Result<(), String> {
                         if key == Key::Confirm && app.should_jump_on_confirm() {
                             if let Some(agent) = app.selected_agent() {
                                 let notice = jump(
-                                    &agent,
+                                    agent,
                                     direct_ipc.as_mut(),
                                     cli.as_ref(),
                                     &mut computer_name,
@@ -285,20 +285,23 @@ fn refresh_all(
     git: &mut GitCache,
     agy: &mut AgyCache,
 ) {
-    for runtime in app.hosts.clone() {
-        let host = runtime.host.clone();
-        let result = if host.local {
+    for idx in 0..app.hosts.len() {
+        let Some(runtime) = app.hosts.get(idx) else {
+            continue;
+        };
+        let host_id = runtime.host.id.clone();
+        let result = if runtime.host.local {
             match direct_ipc.as_mut() {
-                Some(ipc) => collect_direct(ipc, &host, whitelist, git, agy),
-                None => collect_cli(cli, &host, 4, whitelist, git, agy),
+                Some(ipc) => collect_direct(ipc, &runtime.host, whitelist, git, agy),
+                None => collect_cli(cli, &runtime.host, 4, whitelist, git, agy),
             }
         } else {
             let timeout = if runtime.cold { 15 } else { 6 };
-            collect_cli(cli, &host, timeout, whitelist, git, agy)
+            collect_cli(cli, &runtime.host, timeout, whitelist, git, agy)
         };
         match result {
-            Ok(agents) => app.update_agents(&host.id, agents, None),
-            Err(error) => app.update_agents(&host.id, Vec::new(), Some(error)),
+            Ok(agents) => app.update_agents(&host_id, agents, None),
+            Err(error) => app.update_agents(&host_id, Vec::new(), Some(error)),
         }
     }
 }
@@ -310,16 +313,20 @@ fn refresh_local(
     git: &mut GitCache,
     agy: &mut AgyCache,
 ) {
-    let Some(runtime) = app.hosts.iter().find(|runtime| runtime.host.local) else {
+    let Some(idx) = app.hosts.iter().position(|runtime| runtime.host.local) else {
         return;
     };
-    let host = runtime.host.clone();
+    let host_id = app.hosts[idx].host.id.clone();
     let Some(ipc) = direct_ipc.as_mut() else {
         return;
     };
-    match collect_direct(ipc, &host, whitelist, git, agy) {
-        Ok(agents) => app.update_agents(&host.id, agents, None),
-        Err(error) => app.update_agents(&host.id, Vec::new(), Some(error.to_string())),
+    let result = {
+        let host = &app.hosts[idx].host;
+        collect_direct(ipc, host, whitelist, git, agy)
+    };
+    match result {
+        Ok(agents) => app.update_agents(&host_id, agents, None),
+        Err(error) => app.update_agents(&host_id, Vec::new(), Some(error.to_string())),
     }
 }
 

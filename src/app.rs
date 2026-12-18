@@ -187,56 +187,59 @@ impl App {
         }
     }
 
-    pub fn visible_agents(&self) -> Vec<Agent> {
+    fn matching_agent_refs(&self) -> impl Iterator<Item = &Agent> {
         let query = self.query.trim().to_ascii_lowercase();
+        let host_tab = self.host_tab;
         self.hosts
             .iter()
-            .filter(|runtime| {
-                self.host_tab < 0
-                    || self.host_tab as usize == self.host_index(runtime.host.id.as_str())
-            })
-            .flat_map(|runtime| runtime.agents.iter())
-            .filter(|agent| query.is_empty() || agent.search_key.contains(query.as_str()))
-            .cloned()
-            .collect()
+            .enumerate()
+            .filter(move |(idx, _)| host_tab < 0 || host_tab as usize == *idx)
+            .flat_map(|(_, runtime)| runtime.agents.iter())
+            .filter(move |agent| query.is_empty() || agent.search_key.contains(query.as_str()))
     }
 
-    pub fn active_agents(&self) -> Vec<Agent> {
+    pub fn visible_agents(&self) -> Vec<&Agent> {
+        self.matching_agent_refs().collect()
+    }
+
+    pub fn active_agents(&self) -> Vec<&Agent> {
         match self.view_mode {
             ViewMode::List => self.visible_agents(),
             ViewMode::Board => self.board_lane_agents(),
         }
     }
 
-    pub fn board_lane_agents(&self) -> Vec<Agent> {
-        let query = self.query.trim().to_ascii_lowercase();
-        let mut groups: Vec<(String, Vec<Agent>)> = Vec::new();
+    pub fn active_agent_count(&self) -> usize {
+        match self.view_mode {
+            ViewMode::List => self.matching_agent_refs().count(),
+            ViewMode::Board => self
+                .matching_agent_refs()
+                .filter(|agent| self.board_lane.contains(agent.state))
+                .count(),
+        }
+    }
+
+    pub fn board_lane_agents(&self) -> Vec<&Agent> {
+        let mut groups: Vec<(&str, Vec<&Agent>)> = Vec::new();
         for agent in self
-            .hosts
-            .iter()
-            .filter(|runtime| {
-                self.host_tab < 0
-                    || self.host_tab as usize == self.host_index(runtime.host.id.as_str())
-            })
-            .flat_map(|runtime| runtime.agents.iter())
+            .matching_agent_refs()
             .filter(|agent| self.board_lane.contains(agent.state))
-            .filter(|agent| query.is_empty() || agent.search_key.contains(query.as_str()))
         {
             let project = if agent.project.is_empty() {
-                "unknown".to_string()
+                "unknown"
             } else {
-                agent.project.clone()
+                agent.project.as_str()
             };
             if let Some(group) = groups.iter_mut().find(|(name, _)| *name == project) {
-                group.1.push(agent.clone());
+                group.1.push(agent);
             } else {
-                groups.push((project, vec![agent.clone()]));
+                groups.push((project, vec![agent]));
             }
         }
         groups.into_iter().flat_map(|(_, agents)| agents).collect()
     }
 
-    pub fn selected_agent(&self) -> Option<Agent> {
+    pub fn selected_agent(&self) -> Option<&Agent> {
         self.active_agents().into_iter().nth(self.selected)
     }
 
@@ -291,24 +294,15 @@ impl App {
         if self.search_focus.is_none() || self.query.trim().is_empty() {
             return false;
         }
-        self.hosts.iter().any(|runtime| {
+        self.hosts.iter().enumerate().any(|(idx, runtime)| {
             runtime.loaded
                 && runtime.host.status == HostStatus::Online
-                && (self.host_tab < 0
-                    || self.host_tab as usize == self.host_index(runtime.host.id.as_str()))
+                && (self.host_tab < 0 || self.host_tab as usize == idx)
         }) && !self.has_matching_agents()
     }
 
     fn has_matching_agents(&self) -> bool {
-        let query = self.query.trim().to_ascii_lowercase();
-        self.hosts
-            .iter()
-            .filter(|runtime| {
-                self.host_tab < 0
-                    || self.host_tab as usize == self.host_index(runtime.host.id.as_str())
-            })
-            .flat_map(|runtime| runtime.agents.iter())
-            .any(|agent| query.is_empty() || agent.search_key.contains(query.as_str()))
+        self.matching_agent_refs().next().is_some()
     }
 
     pub fn advance_search_empty_animation(&mut self) {
@@ -397,7 +391,7 @@ impl App {
                 }
             }
             (Some(SearchFocus::Results), Key::Down) => {
-                let max = self.active_agents().len().saturating_sub(1);
+                let max = self.active_agent_count().saturating_sub(1);
                 if self.selected < max {
                     self.selected += 1;
                     self.dirty = true;
@@ -410,7 +404,7 @@ impl App {
                 }
             }
             (Some(SearchFocus::Results), Key::Last) => {
-                let last = self.active_agents().len().saturating_sub(1);
+                let last = self.active_agent_count().saturating_sub(1);
                 if self.selected != last {
                     self.selected = last;
                     self.dirty = true;
@@ -443,7 +437,7 @@ impl App {
                 }
             }
             (None, Key::Down) => {
-                let max = self.active_agents().len().saturating_sub(1);
+                let max = self.active_agent_count().saturating_sub(1);
                 if self.selected < max {
                     self.selected += 1;
                     self.dirty = true;
@@ -456,7 +450,7 @@ impl App {
                 }
             }
             (None, Key::Last) => {
-                let last = self.active_agents().len().saturating_sub(1);
+                let last = self.active_agent_count().saturating_sub(1);
                 if self.selected != last {
                     self.selected = last;
                     self.dirty = true;
@@ -517,7 +511,7 @@ impl App {
             self.exit_search();
             return;
         }
-        if self.active_agents().is_empty() {
+        if self.active_agent_count() == 0 {
             self.selected = 0;
             return;
         }
@@ -563,7 +557,7 @@ impl App {
     }
 
     pub fn clamp_selection(&mut self) {
-        let len = self.active_agents().len();
+        let len = self.active_agent_count();
         if self.selected >= len {
             let new = len.saturating_sub(1);
             if new != self.selected {
@@ -574,7 +568,8 @@ impl App {
     }
 
     fn reconcile_selection(&mut self, preferred_id: Option<&str>) {
-        let len = self.active_agents().len();
+        let agents = self.active_agents();
+        let len = agents.len();
         if len == 0 {
             self.selected = 0;
             if self.search_results_focused() && !self.query.trim().is_empty() {
@@ -585,7 +580,7 @@ impl App {
         }
 
         if let Some(id) = preferred_id {
-            if let Some(index) = self.active_agents().iter().position(|agent| agent.id == id) {
+            if let Some(index) = agents.iter().position(|agent| agent.id == id) {
                 if self.selected != index {
                     self.selected = index;
                     self.dirty = true;
@@ -634,7 +629,7 @@ impl App {
     }
 
     pub fn update_agents(&mut self, host_id: &str, agents: Vec<Agent>, error: Option<String>) {
-        let preferred_id = self.selected_agent().map(|agent| agent.id);
+        let preferred_id = self.selected_agent().map(|agent| agent.id.clone());
         let Some(runtime) = self
             .hosts
             .iter_mut()
@@ -714,13 +709,6 @@ impl App {
     pub fn take_force_repaint(&mut self) -> bool {
         std::mem::take(&mut self.force_repaint)
     }
-
-    fn host_index(&self, id: &str) -> usize {
-        self.hosts
-            .iter()
-            .position(|runtime| runtime.host.id == id)
-            .unwrap_or(usize::MAX)
-    }
 }
 
 fn random_search_empty_joke() -> usize {
@@ -745,7 +733,6 @@ mod tests {
             block_id: "b1".into(),
             block_label: String::new(),
             project: "project".into(),
-            context: String::new(),
             branch: String::new(),
             branch_changes: 0,
             agent: "codex".into(),
@@ -812,8 +799,8 @@ mod tests {
         app.update_agents("local", vec![blocked, idle], None);
 
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("blocked".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("blocked")
         );
     }
 
@@ -829,8 +816,8 @@ mod tests {
 
         app.handle_key(Key::Down, "");
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("idle".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("idle")
         );
 
         app.update_agents(
@@ -843,8 +830,8 @@ mod tests {
         );
 
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("idle".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("idle")
         );
     }
 
@@ -862,8 +849,8 @@ mod tests {
         );
 
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("same".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("same")
         );
         assert_eq!(
             app.selected_agent().map(|agent| agent.state),
@@ -936,8 +923,8 @@ mod tests {
         assert_eq!(app.query, "project");
         assert_eq!(app.selected, 0);
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("first".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("first")
         );
     }
 
@@ -1093,8 +1080,8 @@ mod tests {
 
         app.handle_key(Key::Down, "");
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("second".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("second")
         );
 
         app.update_agents(
@@ -1104,8 +1091,8 @@ mod tests {
         );
 
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("second".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("second")
         );
     }
 
@@ -1151,10 +1138,10 @@ mod tests {
         let ids = app
             .board_lane_agents()
             .into_iter()
-            .map(|agent| agent.id)
+            .map(|agent| agent.id.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(ids, vec!["blocked".to_string(), "working".to_string()]);
+        assert_eq!(ids, vec!["blocked", "working"]);
     }
 
     #[test]
@@ -1173,10 +1160,10 @@ mod tests {
         let ids = app
             .board_lane_agents()
             .into_iter()
-            .map(|agent| agent.id)
+            .map(|agent| agent.id.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(ids, vec!["error".to_string(), "unknown".to_string()]);
+        assert_eq!(ids, vec!["error", "unknown"]);
     }
 
     #[test]
@@ -1192,18 +1179,18 @@ mod tests {
         app.board_lane = BoardLane::Working;
 
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("blocked".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("blocked")
         );
         app.handle_key(Key::Down, "");
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("working".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("working")
         );
         app.handle_key(Key::Up, "");
         assert_eq!(
-            app.selected_agent().map(|agent| agent.id),
-            Some("blocked".into())
+            app.selected_agent().map(|agent| agent.id.as_str()),
+            Some("blocked")
         );
     }
 }

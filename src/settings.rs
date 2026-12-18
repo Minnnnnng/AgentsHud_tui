@@ -237,27 +237,36 @@ fn write_default_settings(file: &mut fs::File, settings: &Settings) -> std::io::
 }
 
 pub fn normalize_proc_token(raw: &str) -> String {
-    let mut base = basename(raw);
+    proc_token(raw).to_ascii_lowercase()
+}
+
+/// Process-shaped token without allocating: basename without leading `-` dashes.
+pub fn proc_token(raw: &str) -> &str {
+    let mut base = basename_str(raw);
     while let Some(stripped) = base.strip_prefix('-') {
-        base = stripped.to_string();
+        base = stripped;
     }
-    base.to_ascii_lowercase()
+    base
 }
 
 pub fn basename(path: &str) -> String {
+    basename_str(path).to_string()
+}
+
+pub fn basename_str(path: &str) -> &str {
     if path.is_empty() {
-        return String::new();
+        return "";
     }
     let mut trimmed = path;
     while trimmed.len() > 1 && trimmed.ends_with('/') {
         trimmed = &trimmed[..trimmed.len() - 1];
     }
     if trimmed == "/" {
-        return "/".into();
+        return "/";
     }
     match trimmed.rfind('/') {
-        Some(idx) => trimmed[idx + 1..].to_string(),
-        None => trimmed.to_string(),
+        Some(idx) => &trimmed[idx + 1..],
+        None => trimmed,
     }
 }
 

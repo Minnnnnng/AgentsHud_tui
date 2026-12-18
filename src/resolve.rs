@@ -3,18 +3,19 @@ use crate::collect::{
 };
 use crate::domain::{sort_agents, state_priority, Agent, AgentState, Host, SortKeys};
 use crate::metadata::{AgyCache, GitCache};
-use crate::settings::{basename, default_agent_whitelist, normalize_proc_token};
+use crate::settings::{basename, default_agent_whitelist, proc_token};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct ResolvedStatus {
+struct ResolvedStatus<'a> {
     state: AgentState,
-    kind: String,
+    kind: &'a str,
     progress: Option<i32>,
-    app: String,
-    title: String,
-    msg: String,
-    updated_at: String,
+    app: &'a str,
+    title: &'a str,
+    msg: &'a str,
+    updated_at: &'a str,
     priority: u8,
 }
 
@@ -39,11 +40,11 @@ pub fn resolve_agents(
         for (w_idx, window) in session.windows.as_slice().iter().enumerate() {
             let window_context =
                 if !window.label.is_empty() && !is_default_window_label(&window.label) {
-                    window.label.clone()
+                    window.label.as_str()
                 } else if session_label != host.label {
-                    session_label.to_string()
+                    session_label
                 } else {
-                    String::new()
+                    ""
                 };
             let active_window =
                 session.active_window_id.is_empty() || session.active_window_id == window.window_id;
@@ -51,38 +52,41 @@ pub fn resolve_agents(
                 let status = pick_best_status(block.program_status.as_ref());
                 let (mut agent_name, mut cwd, mut pid) =
                     detect_agent_from_process(block.process.as_ref(), whitelist);
-                if agent_name.is_empty() && !status.app.is_empty() {
-                    if let Some(matched) = lookup_agent(&status.app, whitelist) {
-                        agent_name = matched;
+                if agent_name.is_none() && !status.app.is_empty() {
+                    if let Some(matched) = lookup_agent(status.app, whitelist) {
+                        agent_name = Some(matched);
                         if let Some(process) = &block.process {
                             if let Some(foreground) = &process.foreground {
-                                cwd = foreground.cwd.clone();
+                                cwd = foreground.cwd.as_str();
                                 pid = 0;
                             }
                         }
                     }
                 }
-                if agent_name.is_empty() {
+                let Some(agent_name) = agent_name else {
                     continue;
-                }
-                let mut project = basename(&cwd);
+                };
+                let mut project = basename(cwd);
                 if project.is_empty() {
                     project = session_label.to_string();
                 }
-                let git_status = git.status(&cwd);
+                let git_status = git.status(cwd);
                 let title = resolve_title(
-                    &agent_name,
-                    block,
-                    &status,
-                    &project,
-                    host.local,
-                    pid,
-                    whitelist,
-                    agy,
+                    agent_name, block, &status, &project, host.local, pid, whitelist, agy,
                 );
                 let is_current =
                     host.local && active_window && window.focused_block_id == block.block_id;
-                let search_key = format!(
+                let mut search_key = String::with_capacity(
+                    project.len()
+                        + window_context.len()
+                        + agent_name.len()
+                        + title.len()
+                        + status.msg.len()
+                        + host.label.len()
+                        + 32,
+                );
+                let _ = write!(
+                    search_key,
                     "{} {} {} {} {} {} {}",
                     project,
                     window_context,
@@ -91,8 +95,8 @@ pub fn resolve_agents(
                     status.state.as_str(),
                     status.msg,
                     host.label
-                )
-                .to_ascii_lowercase();
+                );
+                search_key.make_ascii_lowercase();
                 entries.push(Agent {
                     id: format!("{}|{}|{}", host.id, session.session_id, block.block_id),
                     host_id: host.id.clone(),
@@ -105,16 +109,15 @@ pub fn resolve_agents(
                     block_id: block.block_id.clone(),
                     block_label: block.label.clone(),
                     project,
-                    context: window_context.clone(),
                     branch: git_status.branch,
                     branch_changes: git_status.changes,
-                    agent: agent_name,
+                    agent: agent_name.to_string(),
                     title,
                     state: status.state,
-                    kind: status.kind,
+                    kind: status.kind.to_string(),
                     progress: status.progress,
-                    msg: status.msg,
-                    updated_at: status.updated_at,
+                    msg: status.msg.to_string(),
+                    updated_at: status.updated_at.to_string(),
                     is_current,
                     search_key,
                     sort: SortKeys {
@@ -132,7 +135,15 @@ pub fn resolve_agents(
     entries
 }
 
-fn pick_best_status(info: Option<&StatusInfo>) -> ResolvedStatus {
+fn record_state(raw: &str) -> AgentState {
+    if raw.is_empty() {
+        AgentState::Idle
+    } else {
+        AgentState::parse(raw)
+    }
+}
+
+fn pick_best_status<'a>(info: Option<&'a StatusInfo>) -> ResolvedStatus<'a> {
     let Some(info) = info else {
         return unknown_status();
     };
@@ -140,12 +151,7 @@ fn pick_best_status(info: Option<&StatusInfo>) -> ResolvedStatus {
     let mut best_priority = u8::MAX;
     let mut best_time = "";
     for record in info.records.as_slice() {
-        let raw_state = if record.state.is_empty() {
-            "idle".to_string()
-        } else {
-            record.state.to_ascii_lowercase()
-        };
-        let state = AgentState::parse(&raw_state);
+        let state = record_state(&record.state);
         let priority = if state == AgentState::Unknown {
             state_priority(AgentState::Idle)
         } else {
@@ -162,24 +168,19 @@ fn pick_best_status(info: Option<&StatusInfo>) -> ResolvedStatus {
     let Some(best) = best else {
         return unknown_status();
     };
-    let raw_state = if best.state.is_empty() {
-        "idle".to_string()
-    } else {
-        best.state.to_ascii_lowercase()
-    };
     ResolvedStatus {
-        state: AgentState::parse(&raw_state),
-        kind: best.kind.clone(),
+        state: record_state(&best.state),
+        kind: &best.kind,
         progress: best.progress.map(half_away_from_zero),
-        app: first_non_empty(&best.effective_app, &best.app).to_string(),
-        title: best.title.clone(),
-        msg: best.msg.clone(),
-        updated_at: best.updated_at.clone(),
+        app: first_non_empty(&best.effective_app, &best.app),
+        title: &best.title,
+        msg: &best.msg,
+        updated_at: &best.updated_at,
         priority: best_priority,
     }
 }
 
-fn unknown_status() -> ResolvedStatus {
+fn unknown_status<'a>() -> ResolvedStatus<'a> {
     ResolvedStatus {
         state: AgentState::Unknown,
         priority: state_priority(AgentState::Unknown),
@@ -195,33 +196,36 @@ fn half_away_from_zero(value: f64) -> i32 {
     }
 }
 
-fn detect_agent_from_process(
-    info: Option<&ProcessInfo>,
-    whitelist: &BTreeMap<String, String>,
-) -> (String, String, i64) {
+fn detect_agent_from_process<'a>(
+    info: Option<&'a ProcessInfo>,
+    whitelist: &'a BTreeMap<String, String>,
+) -> (Option<&'a str>, &'a str, i64) {
     let Some(info) = info else {
-        return (String::new(), String::new(), 0);
+        return (None, "", 0);
     };
     if let Some(foreground) = &info.foreground {
         if let Some(agent) = match_process(foreground, whitelist) {
-            return (agent, foreground.cwd.clone(), foreground.pid);
+            return (Some(agent), &foreground.cwd, foreground.pid);
         }
     }
     for ancestor in info.ancestors.as_slice() {
         if let Some(agent) = match_process(ancestor, whitelist) {
-            let mut cwd = ancestor.cwd.clone();
+            let mut cwd = ancestor.cwd.as_str();
             if cwd.is_empty() {
                 if let Some(foreground) = &info.foreground {
-                    cwd = foreground.cwd.clone();
+                    cwd = &foreground.cwd;
                 }
             }
-            return (agent, cwd, ancestor.pid);
+            return (Some(agent), cwd, ancestor.pid);
         }
     }
-    (String::new(), String::new(), 0)
+    (None, "", 0)
 }
 
-fn match_process(entry: &ProcessEntry, whitelist: &BTreeMap<String, String>) -> Option<String> {
+fn match_process<'a>(
+    entry: &ProcessEntry,
+    whitelist: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
     for raw in [
         &entry.argv0,
         &entry.name,
@@ -239,15 +243,22 @@ fn match_process(entry: &ProcessEntry, whitelist: &BTreeMap<String, String>) -> 
     None
 }
 
-pub fn lookup_agent(raw: &str, whitelist: &BTreeMap<String, String>) -> Option<String> {
-    whitelist.get(&normalize_proc_token(raw)).cloned()
+pub fn lookup_agent<'a>(raw: &str, whitelist: &'a BTreeMap<String, String>) -> Option<&'a str> {
+    let token = proc_token(raw);
+    if token.is_empty() {
+        return None;
+    }
+    whitelist
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(token))
+        .map(|(_, agent)| agent.as_str())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn resolve_title(
     agent_name: &str,
     block: &BlockData,
-    status: &ResolvedStatus,
+    status: &ResolvedStatus<'_>,
     project: &str,
     local: bool,
     pid: i64,
@@ -273,9 +284,9 @@ fn resolve_title(
             return title;
         }
     }
-    if let Some(matched) = lookup_agent(&status.app, whitelist) {
+    if let Some(matched) = lookup_agent(status.app, whitelist) {
         if matched == agent_name {
-            if let Some(title) = task_title(&status.title, agent_name, project) {
+            if let Some(title) = task_title(status.title, agent_name, project) {
                 if !title.is_empty() {
                     return title;
                 }

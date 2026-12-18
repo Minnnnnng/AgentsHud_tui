@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use std::collections::HashSet;
 use std::time::Duration;
 
 pub const EVENT_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -43,11 +42,10 @@ pub fn should_refresh_event(event: &EventLine) -> bool {
         .filter(|value| !value.is_empty())
         .or(event.event.as_deref())
         .unwrap_or("");
-    let event_type = raw_type.to_ascii_lowercase();
-    if event_type.is_empty() || event_type.starts_with("client_") {
+    if raw_type.is_empty() || is_client_event(raw_type) {
         return false;
     }
-    if event_type != "session_event" {
+    if !raw_type.eq_ignore_ascii_case("session_event") {
         return true;
     }
     let Some(inner) = event
@@ -57,42 +55,40 @@ pub fn should_refresh_event(event: &EventLine) -> bool {
     else {
         return false;
     };
-    let inner_type = inner
-        .kind
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if inner_type.is_empty() || inner_type.starts_with("client_") {
+    let inner_type = inner.kind.as_deref().unwrap_or_default();
+    if inner_type.is_empty() || is_client_event(inner_type) {
         return false;
     }
-    if inner_type == "block_event" {
+    if inner_type.eq_ignore_ascii_case("block_event") {
         let name = inner
             .payload
             .as_ref()
             .and_then(|payload| payload.name.as_deref())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if ignored_block_events().contains(name.as_str()) {
+            .unwrap_or_default();
+        if IGNORED_BLOCK_EVENTS
+            .iter()
+            .any(|ignored| name.eq_ignore_ascii_case(ignored))
+        {
             return false;
         }
     }
     true
 }
 
-pub fn ignored_block_events() -> &'static HashSet<&'static str> {
-    static EVENTS: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
-    EVENTS.get_or_init(|| {
-        HashSet::from([
-            "size_changed",
-            "selection_copied",
-            "clipboard_written",
-            "ports_changed",
-            "url_clicked",
-            "bell",
-            "title_changed",
-            "modes_changed",
-        ])
-    })
+const IGNORED_BLOCK_EVENTS: [&str; 8] = [
+    "size_changed",
+    "selection_copied",
+    "clipboard_written",
+    "ports_changed",
+    "url_clicked",
+    "bell",
+    "title_changed",
+    "modes_changed",
+];
+
+fn is_client_event(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"client_")
 }
 
 #[cfg(test)]

@@ -212,3 +212,26 @@
 - The normal list-mode footer now includes `v board` alongside navigation, filter, host, and quit shortcuts.
 - Added `list_footer_shows_view_toggle_shortcut` as a regression test.
 - Verified with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `cargo build --release`.
+
+# Memory footprint reduction
+
+- [x] Make `App` agent accessors borrow (`Vec<&Agent>` / `Option<&Agent>`) instead of cloning every `Agent`.
+- [x] Add allocation-free `active_agent_count()` and reuse it in `handle_key`, `clamp_selection`, `reconcile_selection`, and render.
+- [x] Remove the never-read `Agent::context` field.
+- [x] Resolve path: borrow agent names from the whitelist, borrow `ResolvedStatus` strings, make `AgentState::parse` allocation-free, build `search_key` with one allocation.
+- [x] Stop `refresh_all` / `refresh_local` from cloning every host and agent on each refresh.
+- [x] IPC: parse JSON from bytes, reuse a write buffer, serialize requests from borrow-only structs instead of `serde_json::Value`, release oversized read buffers.
+- [x] Layout: borrow group keys in `group_sessions` / `board_lanes`, move lines out of `slice_viewport`, fast-path `truncate_line`, pre-size `styled` / `two_column` / `pad_to_width`.
+- [x] Reuse `Reactor` pollfd and event buffers across `wait` calls.
+- [x] Events: drop per-event lowercase allocations and the `OnceLock<HashSet>`.
+- [x] Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`, and the live direct-IPC test.
+
+## Review
+
+- `App::visible_agents` / `active_agents` / `selected_agent` / `board_lane_agents` now return references; `update_agents` and `reconcile_selection` no longer deep-clone agent lists several times per keypress or refresh.
+- Refresh no longer clones `app.hosts` (which cloned every `Agent` once per cycle); only the host id and cold flag are read.
+- Per-agent heap strings dropped from ~19 to 17 (`context` removed) and `search_key` is built in a single pre-sized allocation.
+- Layout grouping (`group_sessions`, `board_lanes`) borrows project/branch/session strings, viewport slicing moves owned lines instead of cloning them, and the common no-truncation paths allocate once at exact size.
+- IPC messages decode straight from `&[u8]`, request payloads serialize from stack structs, and the frame write buffer is reused; frame buffers above 32 KB are shrunk after collection.
+- Live process check (160x40 pty, `--no-remote`, `vmmap --summary`): live malloc bytes 60 KB -> 43 KB; footprint after 400 nav keys 2064K -> 1920K, after 80 view toggles 2256K -> 2112K, after 12 s idle 2016K -> 1904K. Growth plateaus at ~2.0 MB after 800 keys, so the remaining footprint is allocator high-water from transient render strings, not retained state.
+- Verified with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`, and `cargo test --lib direct_ipc_collects_from_local_server -- --ignored --nocapture`.

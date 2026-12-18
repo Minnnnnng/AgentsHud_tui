@@ -65,13 +65,18 @@ pub enum AgentState {
 
 impl AgentState {
     pub fn parse(value: &str) -> Self {
-        match value.to_ascii_lowercase().as_str() {
-            "blocked" => Self::Blocked,
-            "error" => Self::Error,
-            "done" => Self::Done,
-            "working" => Self::Working,
-            "idle" => Self::Idle,
-            _ => Self::Unknown,
+        if value.eq_ignore_ascii_case("blocked") {
+            Self::Blocked
+        } else if value.eq_ignore_ascii_case("error") {
+            Self::Error
+        } else if value.eq_ignore_ascii_case("done") {
+            Self::Done
+        } else if value.eq_ignore_ascii_case("working") {
+            Self::Working
+        } else if value.eq_ignore_ascii_case("idle") {
+            Self::Idle
+        } else {
+            Self::Unknown
         }
     }
 
@@ -100,7 +105,6 @@ pub struct Agent {
     pub block_id: String,
     pub block_label: String,
     pub project: String,
-    pub context: String,
     pub branch: String,
     pub branch_changes: usize,
     pub agent: String,

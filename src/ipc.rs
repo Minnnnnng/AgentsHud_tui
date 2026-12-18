@@ -160,6 +160,43 @@ pub struct DirectIpc {
     read_buffer: Vec<u8>,
     message_opcode: Option<u8>,
     message_buffer: Vec<u8>,
+    write_buffer: Vec<u8>,
+}
+
+#[derive(Serialize)]
+struct Request<'a, P: Serialize> {
+    #[serde(rename = "type")]
+    message_type: &'static str,
+    id: &'a str,
+    method: &'a str,
+    payload: P,
+}
+
+#[derive(Serialize)]
+struct AttachAllPayload {
+    event_scope: &'static str,
+}
+
+#[derive(Serialize)]
+struct FocusBlockPayload<'a> {
+    session_id: &'a str,
+    block_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct SessionViewPayload<'a> {
+    session_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct EmptyArgs {}
+
+#[derive(Serialize)]
+struct BlockMethodPayload<'a> {
+    session_id: &'a str,
+    block_id: &'a str,
+    method: &'a str,
+    args: EmptyArgs,
 }
 
 impl DirectIpc {
@@ -180,6 +217,7 @@ impl DirectIpc {
             read_buffer: Vec::new(),
             message_opcode: None,
             message_buffer: Vec::new(),
+            write_buffer: Vec::new(),
         };
         connection.send_hello()?;
         connection.read_welcome()?;
@@ -189,7 +227,7 @@ impl DirectIpc {
     pub fn attach_all(&mut self) -> IpcResult<Vec<SessionSummary>> {
         let response: AttachAllResponse = self.call(
             "session.attach_all",
-            &serde_json::json!({"event_scope": "all"}),
+            &AttachAllPayload { event_scope: "all" },
         )?;
         Ok(response.sessions.0)
     }
@@ -199,7 +237,10 @@ impl DirectIpc {
         struct Empty {}
         let _: Empty = self.call(
             "session.focus_block",
-            &serde_json::json!({"session_id": session_id, "block_id": block_id}),
+            &FocusBlockPayload {
+                session_id,
+                block_id,
+            },
         )?;
         Ok(())
     }
@@ -210,7 +251,9 @@ impl DirectIpc {
         for summary in summaries {
             let view: SessionView = self.call(
                 "session.view",
-                &serde_json::json!({"session_id": summary.session_id}),
+                &SessionViewPayload {
+                    session_id: &summary.session_id,
+                },
             )?;
             let mut windows = Vec::with_capacity(view.windows.0.len());
             for window in view.windows.0 {
@@ -262,9 +305,25 @@ impl DirectIpc {
                 windows: LuaList(windows),
             });
         }
+        self.release_buffers();
         Ok(CollectOutput {
             sessions: LuaList(sessions),
         })
+    }
+
+    /// Give back oversized frame buffers so one large message does not raise the
+    /// steady-state footprint for the rest of the process lifetime.
+    fn release_buffers(&mut self) {
+        const RETAIN_BYTES: usize = 32 * 1024;
+        if self.read_buffer.capacity() > RETAIN_BYTES {
+            self.read_buffer.shrink_to(RETAIN_BYTES);
+        }
+        if self.message_buffer.capacity() > RETAIN_BYTES {
+            self.message_buffer.shrink_to(RETAIN_BYTES);
+        }
+        if self.write_buffer.capacity() > RETAIN_BYTES {
+            self.write_buffer.shrink_to(RETAIN_BYTES);
+        }
     }
 
     pub fn next_refresh_event(&mut self) -> IpcResult<bool> {
@@ -310,12 +369,10 @@ impl DirectIpc {
                     if message_opcode == 0x2 {
                         return Err(IpcError("binary control message".into()));
                     }
-                    let text = String::from_utf8(message_payload)
-                        .map_err(|_| IpcError("control message was not UTF-8".into()))?;
-                    let event: ServerMessage<serde::de::IgnoredAny> = serde_json::from_str(&text)
-                        .map_err(|error| {
-                        IpcError(format!("decode control message: {}", error))
-                    })?;
+                    let event: ServerMessage<serde::de::IgnoredAny> =
+                        serde_json::from_slice(&message_payload).map_err(|error| {
+                            IpcError(format!("decode control message: {}", error))
+                        })?;
                     match event {
                         ServerMessage::Event(event) => {
                             return Ok(should_refresh_event(&event.payload))
@@ -335,12 +392,12 @@ impl DirectIpc {
     ) -> IpcResult<T> {
         self.call(
             "block.method",
-            &serde_json::json!({
-                "session_id": session_id,
-                "block_id": block_id,
-                "method": method,
-                "args": {}
-            }),
+            &BlockMethodPayload {
+                session_id,
+                block_id,
+                method,
+                args: EmptyArgs {},
+            },
         )
     }
 
@@ -374,19 +431,19 @@ impl DirectIpc {
         Ok(())
     }
 
-    fn call<T: serde::de::DeserializeOwned>(
+    fn call<T: serde::de::DeserializeOwned, P: Serialize>(
         &mut self,
         method: &str,
-        payload: &serde_json::Value,
+        payload: &P,
     ) -> IpcResult<T> {
         let id = self.next_request_id.to_string();
         self.next_request_id += 1;
-        let request = serde_json::json!({
-            "type": "request",
-            "id": id,
-            "method": method,
-            "payload": payload,
-        });
+        let request = Request {
+            message_type: "request",
+            id: &id,
+            method,
+            payload,
+        };
         let bytes = serde_json::to_vec(&request)?;
         self.stream.set_nonblocking(false)?;
         self.send_frame(0x1, &bytes)?;
@@ -445,9 +502,7 @@ impl DirectIpc {
                     if message_opcode == 0x2 {
                         return Err(IpcError("binary control message".into()));
                     }
-                    let text = String::from_utf8(message_payload)
-                        .map_err(|_| IpcError("control message was not UTF-8".into()))?;
-                    let message: ServerMessage<T> = serde_json::from_str(&text)
+                    let message: ServerMessage<T> = serde_json::from_slice(&message_payload)
                         .map_err(|error| IpcError(format!("decode control message: {}", error)))?;
                     return Ok(message);
                 }
@@ -488,7 +543,14 @@ impl DirectIpc {
 
     fn send_frame(&mut self, opcode: u8, payload: &[u8]) -> IpcResult<()> {
         let mask = random_mask();
-        let mut frame = Vec::with_capacity(payload.len() + 14);
+        let DirectIpc {
+            stream,
+            write_buffer,
+            ..
+        } = self;
+        let frame = &mut *write_buffer;
+        frame.clear();
+        frame.reserve(payload.len() + 14);
         frame.push(0x80 | opcode);
         let len = payload.len();
         if len < 126 {
@@ -504,8 +566,8 @@ impl DirectIpc {
         for (idx, byte) in payload.iter().enumerate() {
             frame.push(byte ^ mask[idx & 3]);
         }
-        self.stream.write_all(&frame)?;
-        self.stream.flush()?;
+        stream.write_all(frame)?;
+        stream.flush()?;
         Ok(())
     }
 

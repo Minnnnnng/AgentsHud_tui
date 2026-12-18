@@ -12,8 +12,8 @@ const BOARD_COLUMN_GAP: usize = 2;
 const BOARD_LANE_COUNT: usize = 4;
 
 struct BoardProject<'a> {
-    project: String,
-    branch: String,
+    project: &'a str,
+    branch: &'a str,
     changes: usize,
     remote: bool,
     agents: Vec<&'a Agent>,
@@ -88,7 +88,7 @@ fn format_overflow_indicator(up: bool, count: usize, width: usize, compact: bool
 }
 
 fn slice_viewport(
-    body_lines: &[String],
+    body_lines: Vec<String>,
     card_spans: &[(usize, usize)],
     prev_scroll: usize,
     span: Option<SelectionSpan>,
@@ -102,18 +102,18 @@ fn slice_viewport(
     }
     if total <= available {
         let visible = body_lines
-            .iter()
-            .map(|line| truncate_line(line, width))
+            .into_iter()
+            .map(|line| truncate_line_owned(line, width))
             .collect();
         return (visible, 0, false);
     }
     if available <= 3 {
         let scroll = adjust_scroll(prev_scroll, span, total, available);
         let visible = body_lines
-            .iter()
+            .into_iter()
             .skip(scroll)
             .take(available)
-            .map(|line| truncate_line(line, width))
+            .map(|line| truncate_line_owned(line, width))
             .collect();
         return (visible, scroll, true);
     }
@@ -144,9 +144,13 @@ fn slice_viewport(
             compact_indicator,
         ));
     }
-    for line in body_lines.iter().skip(scroll).take(window) {
-        out.push(truncate_line(line, width));
-    }
+    out.extend(
+        body_lines
+            .into_iter()
+            .skip(scroll)
+            .take(window)
+            .map(|line| truncate_line_owned(line, width)),
+    );
     if bottom_ind > 0 {
         let below_cards = card_spans
             .iter()
@@ -162,7 +166,7 @@ fn slice_viewport(
     (out, scroll, true)
 }
 
-fn board_lanes<'a>(agents: &'a [Agent]) -> Vec<BoardLaneData<'a>> {
+fn board_lanes<'a>(agents: &[&'a Agent]) -> Vec<BoardLaneData<'a>> {
     let mut lanes = Vec::new();
     for lane in [
         BoardLane::Working,
@@ -171,24 +175,28 @@ fn board_lanes<'a>(agents: &'a [Agent]) -> Vec<BoardLaneData<'a>> {
         BoardLane::Idle,
     ] {
         let mut projects: Vec<BoardProject<'_>> = Vec::new();
-        for agent in agents.iter().filter(|agent| lane.contains(agent.state)) {
+        for agent in agents
+            .iter()
+            .copied()
+            .filter(|agent| lane.contains(agent.state))
+        {
             let project = if agent.project.is_empty() {
-                "unknown".to_string()
+                "unknown"
             } else {
-                agent.project.clone()
+                agent.project.as_str()
             };
             let changes = agent.branch_changes;
             if let Some(group) = projects.iter_mut().find(|group| group.project == project) {
                 group.changes = group.changes.max(changes);
                 group.remote = group.remote || !agent.local;
                 if group.branch.is_empty() {
-                    group.branch = agent.branch.clone();
+                    group.branch = agent.branch.as_str();
                 }
                 group.agents.push(agent);
             } else {
                 projects.push(BoardProject {
                     project,
-                    branch: agent.branch.clone(),
+                    branch: agent.branch.as_str(),
                     changes,
                     remote: !agent.local,
                     agents: vec![agent],
@@ -313,12 +321,11 @@ fn board_project_footer(app: &App, branch: &str, changes: usize, width: usize) -
     }
 
     let icon = if app.icons { "\u{f062c}" } else { "⎇" };
-    let branch = branch.to_string();
     let marker = format!("±{}", changes);
     let marker_width = visible_width(&marker);
     let prefix_width = 1 + visible_width(icon) + 1 + 1;
     let branch_width = width.saturating_sub(prefix_width + marker_width);
-    let branch = truncate_title(&branch, branch_width);
+    let branch = truncate_title(branch, branch_width);
 
     format!(
         " {} {} {}",
@@ -378,7 +385,7 @@ fn board_card(app: &App, agent: &Agent, selected: bool, card_width: usize) -> Ve
     let name = display_agent(&agent.agent);
     let header_left = match agent_icon(app, &agent.agent) {
         Some(icon) => styled(&format!("{} {}", icon, name), "\x1b[1m"),
-        None => styled(&name, "\x1b[1m"),
+        None => styled(name, "\x1b[1m"),
     };
     let header_right = board_state_marker(app, agent);
     let header = two_column(&header_left, &header_right, inner_width);
@@ -461,7 +468,7 @@ fn board_column(
             let header_start = body_lines.len();
             body_lines.push(board_project_header(
                 app,
-                &project.project,
+                project.project,
                 project.remote,
                 width,
             ));
@@ -497,7 +504,7 @@ fn board_column(
             if !compact_cards {
                 body_lines.push(board_project_footer(
                     app,
-                    &project.branch,
+                    project.branch,
                     project.changes,
                     width,
                 ));
@@ -620,11 +627,7 @@ fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) 
     for lane_data in &lanes {
         let expanded = expanded_lanes.contains(&lane_data.lane);
         let active = lane_data.lane == app.board_lane;
-        let selected_in_lane = if active {
-            selected_agent.as_ref()
-        } else {
-            None
-        };
+        let selected_in_lane = if active { selected_agent } else { None };
         let mut column = board_column(
             app,
             lane_data,
@@ -639,8 +642,9 @@ fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) 
         }
         let lane_idx = column.lane.index();
         let (visible_col, new_scroll, overflowed) = if column.expanded {
+            let body_lines = std::mem::take(&mut column.body_lines);
             slice_viewport(
-                &column.body_lines,
+                body_lines,
                 &column.card_spans,
                 scrolls[lane_idx],
                 column.selected_span,
@@ -681,25 +685,31 @@ fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) 
 
     let mut pinned_rows = Vec::with_capacity(pinned_lane_rows + available);
     for row in 0..pinned_lane_rows {
-        let mut line = String::new();
+        let mut line = String::with_capacity(width);
         for (idx, column) in columns.iter().enumerate() {
             if idx > 0 {
-                line.push_str(&" ".repeat(BOARD_COLUMN_GAP));
+                for _ in 0..BOARD_COLUMN_GAP {
+                    line.push(' ');
+                }
             }
-            line.push_str(&pad_to_width(&column.header_lines[row], column.width));
+            push_padded(&mut line, &column.header_lines[row], column.width);
         }
         pinned_rows.push(truncate_line(&line, width));
     }
     for row in 0..available {
-        let mut line = String::new();
+        let mut line = String::with_capacity(width);
         for (idx, column) in columns.iter().enumerate() {
             if idx > 0 {
-                line.push_str(&" ".repeat(BOARD_COLUMN_GAP));
+                for _ in 0..BOARD_COLUMN_GAP {
+                    line.push(' ');
+                }
             }
             if let Some(content) = column.body_lines.get(row) {
-                line.push_str(&pad_to_width(content, column.width));
+                push_padded(&mut line, content, column.width);
             } else {
-                line.push_str(&" ".repeat(column.width));
+                for _ in 0..column.width {
+                    line.push(' ');
+                }
             }
         }
         pinned_rows.push(truncate_line(&line, width));
@@ -734,15 +744,14 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
     let mut card_spans = Vec::new();
     let mut selected_span = None;
 
-    let hosts = app.hosts.iter().filter(|runtime| {
-        app.host_tab < 0
-            || app.host_tab as usize
-                == app
-                    .hosts
-                    .iter()
-                    .position(|candidate| candidate.host.id == runtime.host.id)
-                    .unwrap_or(usize::MAX)
-    });
+    let hosts = {
+        let host_tab = app.host_tab;
+        app.hosts
+            .iter()
+            .enumerate()
+            .filter(move |(idx, _)| host_tab < 0 || host_tab as usize == *idx)
+            .map(|(_, runtime)| runtime)
+    };
 
     if app.search_has_no_results() {
         push_search_empty_cat(&mut body, app, width);
@@ -782,7 +791,7 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
 
             for (session_idx, session) in group_sessions(&agents).into_iter().enumerate() {
                 let session_start = body.len();
-                body.push(format!(" {}", styled(&session.label, "\x1b[38;5;245m")));
+                body.push(format!(" {}", styled(session.label, "\x1b[38;5;245m")));
                 for (project_idx, project) in session.projects.into_iter().enumerate() {
                     let project_start = body.len();
                     body.push(format!(
@@ -793,15 +802,13 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
                     for (agent_idx, agent) in project.agents.into_iter().enumerate() {
                         let start = body.len();
                         if compact_cards {
-                            render_compact_list_card(app, agent, &selected_agent, width, &mut body);
+                            render_compact_list_card(app, agent, selected_agent, width, &mut body);
                         } else {
-                            render_agent_card(app, agent, &selected_agent, width, &mut body);
+                            render_agent_card(app, agent, selected_agent, width, &mut body);
                         }
                         let end = body.len();
                         card_spans.push((start, end));
-                        if Some(agent.id.as_str())
-                            == selected_agent.as_ref().map(|agent| agent.id.as_str())
-                        {
+                        if selected_agent.is_some_and(|selected| selected.id == agent.id) {
                             let context_start = if agent_idx == 0 {
                                 if project_idx == 0 && session_idx == 0 && show_header {
                                     host_start
@@ -826,7 +833,7 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
     }
 
     let (visible_body, new_scroll, overflowed) = slice_viewport(
-        &body,
+        body,
         &card_spans,
         app.list_scroll.get(),
         selected_span,
@@ -836,7 +843,7 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
     );
     app.list_scroll.set(new_scroll);
 
-    let total_agents = app.active_agents().len();
+    let total_agents = app.active_agent_count();
     let position_badge = if available <= 3 && overflowed && total_agents > 0 {
         let pos = app.selected.min(total_agents.saturating_sub(1)) + 1;
         Some(format!("{}/{}", pos, total_agents))
@@ -1220,15 +1227,15 @@ fn footer_lines(app: &App) -> Vec<String> {
 }
 
 struct ProjectGroup<'a> {
-    project: String,
-    branch: String,
+    project: &'a str,
+    branch: &'a str,
     changes: usize,
     agents: Vec<&'a Agent>,
 }
 
 struct SessionGroup<'a> {
-    id: String,
-    label: String,
+    id: &'a str,
+    label: &'a str,
     projects: Vec<ProjectGroup<'a>>,
 }
 
@@ -1237,13 +1244,13 @@ fn group_sessions<'a>(agents: &[&'a Agent]) -> Vec<SessionGroup<'a>> {
     for agent in agents.iter().copied() {
         let session_pos = sessions
             .iter()
-            .position(|session: &SessionGroup<'_>| session.id == agent.session_id);
+            .position(|session: &SessionGroup<'_>| session.id == agent.session_id.as_str());
         let session_pos = match session_pos {
             Some(pos) => pos,
             None => {
                 sessions.push(SessionGroup {
-                    id: agent.session_id.clone(),
-                    label: agent.session_label.clone(),
+                    id: agent.session_id.as_str(),
+                    label: agent.session_label.as_str(),
                     projects: Vec::new(),
                 });
                 sessions.len() - 1
@@ -1253,13 +1260,13 @@ fn group_sessions<'a>(agents: &[&'a Agent]) -> Vec<SessionGroup<'a>> {
         let project_pos = session
             .projects
             .iter()
-            .position(|project| project.project == agent.project);
+            .position(|project| project.project == agent.project.as_str());
         let project_pos = match project_pos {
             Some(pos) => pos,
             None => {
                 session.projects.push(ProjectGroup {
-                    project: agent.project.clone(),
-                    branch: agent.branch.clone(),
+                    project: agent.project.as_str(),
+                    branch: agent.branch.as_str(),
                     changes: agent.branch_changes,
                     agents: Vec::new(),
                 });
@@ -1268,7 +1275,7 @@ fn group_sessions<'a>(agents: &[&'a Agent]) -> Vec<SessionGroup<'a>> {
         };
         let project = &mut session.projects[project_pos];
         if project.branch.is_empty() {
-            project.branch = agent.branch.clone();
+            project.branch = agent.branch.as_str();
         }
         project.changes = project.changes.max(agent.branch_changes);
         project.agents.push(agent);
@@ -1277,7 +1284,7 @@ fn group_sessions<'a>(agents: &[&'a Agent]) -> Vec<SessionGroup<'a>> {
 }
 
 fn project_line(project: &ProjectGroup<'_>) -> String {
-    let name = styled(&project.project, "\x1b[1m");
+    let name = styled(project.project, "\x1b[1m");
     if project.branch.is_empty() {
         name
     } else {
@@ -1294,11 +1301,11 @@ fn project_line(project: &ProjectGroup<'_>) -> String {
 fn render_compact_list_card(
     app: &App,
     agent: &Agent,
-    selected: &Option<Agent>,
+    selected: Option<&Agent>,
     width: usize,
     body: &mut Vec<String>,
 ) {
-    let is_selected = Some(agent.id.as_str()) == selected.as_ref().map(|agent| agent.id.as_str());
+    let is_selected = selected.is_some_and(|selected| selected.id == agent.id);
     let inner_width = width.saturating_sub(3).max(10);
     let prefix = if is_selected { "▸" } else { " " };
     let marker = board_state_marker(app, agent);
@@ -1320,15 +1327,15 @@ fn render_compact_list_card(
 fn render_agent_card(
     app: &App,
     agent: &Agent,
-    selected: &Option<Agent>,
+    selected: Option<&Agent>,
     width: usize,
     body: &mut Vec<String>,
 ) {
-    let is_selected = Some(agent.id.as_str()) == selected.as_ref().map(|agent| agent.id.as_str());
+    let is_selected = selected.is_some_and(|selected| selected.id == agent.id);
     let inner_width = width.saturating_sub(6).max(10);
     let mut name = match agent_icon(app, &agent.agent) {
         Some(icon) => format!("{} {}", icon, display_agent(&agent.agent)),
-        None => display_agent(&agent.agent),
+        None => display_agent(&agent.agent).to_string(),
     };
     if agent.is_current {
         name = format!("{} {}", name, styled("· here", "\x1b[38;5;42m"));
@@ -1382,11 +1389,11 @@ fn render_agent_card(
     body.push(format!(" {}", bottom));
 }
 
-fn display_agent(agent: &str) -> String {
+fn display_agent(agent: &str) -> &str {
     if agent == "pi" {
-        "Pi".to_string()
+        "Pi"
     } else {
-        agent.to_string()
+        agent
     }
 }
 
@@ -1441,34 +1448,69 @@ fn agent_icon<'a>(app: &'a App, name: &str) -> Option<&'a str> {
 
 fn truncate_line(line: &str, width: usize) -> String {
     let mut visible = 0;
-    let mut result = String::new();
     let mut in_escape = false;
     let mut has_ansi = false;
-    for ch in line.chars() {
+    for (idx, ch) in line.char_indices() {
         if in_escape {
-            result.push(ch);
             if ch == 'm' {
                 in_escape = false;
             }
             continue;
         }
         if ch == '\x1b' {
-            result.push(ch);
             in_escape = true;
             has_ansi = true;
             continue;
         }
         let char_width = ch.width().unwrap_or(0);
         if visible + char_width > width {
-            break;
+            let mut result = String::with_capacity(idx + 4);
+            result.push_str(&line[..idx]);
+            if has_ansi && !result.ends_with("\x1b[0m") {
+                result.push_str("\x1b[0m");
+            }
+            return result;
         }
-        result.push(ch);
         visible += char_width;
     }
-    if has_ansi && !result.ends_with("\x1b[0m") {
+    if !has_ansi {
+        return line.to_string();
+    }
+    let mut result = String::with_capacity(line.len() + 4);
+    result.push_str(line);
+    if !result.ends_with("\x1b[0m") {
         result.push_str("\x1b[0m");
     }
     result
+}
+
+/// Same as `truncate_line` but returns the owned line untouched when it already fits.
+fn truncate_line_owned(mut line: String, width: usize) -> String {
+    let mut visible = 0;
+    let mut in_escape = false;
+    let mut has_ansi = false;
+    for ch in line.chars() {
+        if in_escape {
+            if ch == 'm' {
+                in_escape = false;
+            }
+            continue;
+        }
+        if ch == '\x1b' {
+            in_escape = true;
+            has_ansi = true;
+            continue;
+        }
+        let char_width = ch.width().unwrap_or(0);
+        if visible + char_width > width {
+            return truncate_line(&line, width);
+        }
+        visible += char_width;
+    }
+    if has_ansi && !line.ends_with("\x1b[0m") {
+        line.push_str("\x1b[0m");
+    }
+    line
 }
 
 fn two_column(left: &str, right: &str, width: usize) -> String {
@@ -1478,7 +1520,13 @@ fn two_column(left: &str, right: &str, width: usize) -> String {
     let padding = width
         .saturating_sub(visible_width(&left))
         .saturating_sub(right_width);
-    format!("{}{}{}", left, " ".repeat(padding), right)
+    let mut out = String::with_capacity(left.len() + padding + right.len());
+    out.push_str(&left);
+    for _ in 0..padding {
+        out.push(' ');
+    }
+    out.push_str(right);
+    out
 }
 
 fn truncate_title(title: &str, width: usize) -> String {
@@ -1527,11 +1575,20 @@ fn visible_width(line: &str) -> usize {
 }
 
 fn pad_to_width(line: &str, width: usize) -> String {
+    let mut out = String::with_capacity(width.max(line.len()));
+    push_padded(&mut out, line, width);
+    out
+}
+
+fn push_padded(out: &mut String, line: &str, width: usize) {
     let current = visible_width(line);
     if current >= width {
-        truncate_line(line, width)
+        out.push_str(&truncate_line(line, width));
     } else {
-        format!("{}{}", line, " ".repeat(width - current))
+        out.push_str(line);
+        for _ in 0..width - current {
+            out.push(' ');
+        }
     }
 }
 
@@ -1539,7 +1596,11 @@ fn styled(text: &str, color: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    format!("{}{}\x1b[0m", color, text)
+    let mut out = String::with_capacity(color.len() + text.len() + 4);
+    out.push_str(color);
+    out.push_str(text);
+    out.push_str("\x1b[0m");
+    out
 }
 
 fn state_pill(app: &App, agent: &Agent) -> String {
@@ -1548,19 +1609,21 @@ fn state_pill(app: &App, agent: &Agent) -> String {
     } else {
         state_icon(app, agent)
     };
-    let text = match agent.state {
-        AgentState::Blocked => "Blocked".to_string(),
-        AgentState::Error => "Error".to_string(),
-        AgentState::Done => "Done".to_string(),
-        AgentState::Working => match agent.progress {
-            Some(progress) => format!("{}%", progress),
-            None => "Working".to_string(),
-        },
-        AgentState::Idle => "Idle".to_string(),
-        AgentState::Unknown => "Unknown".to_string(),
+    let progress = if agent.state == AgentState::Working {
+        agent.progress.map(|progress| format!("{}%", progress))
+    } else {
+        None
+    };
+    let text: &str = match agent.state {
+        AgentState::Blocked => "Blocked",
+        AgentState::Error => "Error",
+        AgentState::Done => "Done",
+        AgentState::Working => progress.as_deref().unwrap_or("Working"),
+        AgentState::Idle => "Idle",
+        AgentState::Unknown => "Unknown",
     };
     let label = if icon.is_empty() {
-        text
+        text.to_string()
     } else {
         format!("{} {}", icon, text)
     };
@@ -1624,7 +1687,6 @@ mod tests {
             block_id: "b1".into(),
             block_label: String::new(),
             project: "project".into(),
-            context: String::new(),
             branch: String::new(),
             branch_changes: 0,
             agent: "codex".into(),

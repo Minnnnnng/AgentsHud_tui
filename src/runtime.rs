@@ -25,6 +25,7 @@ pub fn take_resize() -> bool {
     RESIZE_REQUESTED.swap(false, Ordering::AcqRel)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReactorEvent {
     Read(i32),
     Closed(i32),
@@ -32,12 +33,16 @@ pub enum ReactorEvent {
 
 pub struct Reactor {
     sources: Vec<i32>,
+    fds: Vec<pollfd>,
+    events: Vec<ReactorEvent>,
 }
 
 impl Reactor {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
             sources: Vec::new(),
+            fds: Vec::new(),
+            events: Vec::new(),
         })
     }
 
@@ -48,42 +53,41 @@ impl Reactor {
         Ok(())
     }
 
-    pub fn wait(&self, deadline: Option<Instant>) -> Result<Vec<ReactorEvent>, String> {
-        let mut fds = self
-            .sources
-            .iter()
-            .map(|fd| pollfd {
-                fd: *fd,
-                events: POLLIN,
-                revents: 0,
-            })
-            .collect::<Vec<_>>();
+    pub fn wait(&mut self, deadline: Option<Instant>) -> Result<&[ReactorEvent], String> {
+        self.fds.clear();
+        self.fds.extend(self.sources.iter().map(|fd| pollfd {
+            fd: *fd,
+            events: POLLIN,
+            revents: 0,
+        }));
         let timeout = deadline.map(|deadline| {
             let duration = deadline.saturating_duration_since(Instant::now());
             duration.as_millis().min(i32::MAX as u128) as c_int
         });
         let timeout: c_int = timeout.unwrap_or(-1);
-        let count = unsafe { poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        let count = unsafe {
+            poll(
+                self.fds.as_mut_ptr(),
+                self.fds.len() as libc::nfds_t,
+                timeout,
+            )
+        };
+        self.events.clear();
         if count < 0 {
             let error = std::io::Error::last_os_error();
             if error.kind() == std::io::ErrorKind::Interrupted {
-                return Ok(Vec::new());
+                return Ok(&self.events);
             }
             return Err(format!("poll wait: {}", error));
         }
-        Ok(fds
-            .into_iter()
-            .filter(|fd| fd.revents != 0)
-            .filter_map(|fd| {
-                if fd.revents & POLLHUP != 0 {
-                    Some(ReactorEvent::Closed(fd.fd))
-                } else if fd.revents & POLLIN != 0 {
-                    Some(ReactorEvent::Read(fd.fd))
-                } else {
-                    None
-                }
-            })
-            .collect())
+        for fd in &self.fds {
+            if fd.revents & POLLHUP != 0 {
+                self.events.push(ReactorEvent::Closed(fd.fd));
+            } else if fd.revents & POLLIN != 0 {
+                self.events.push(ReactorEvent::Read(fd.fd));
+            }
+        }
+        Ok(&self.events)
     }
 }
 
