@@ -1200,13 +1200,15 @@ fn footer_lines(app: &App) -> Vec<String> {
         )
     } else {
         format!(
-            "{} {} · {} {} · {} {} · {} {} · {} {}",
+            "{} {} · {} {} · {} {} · {} {} · {} {} · {} {}",
             key("j/k"),
             gray("move"),
             key("enter"),
             gray("jump"),
             key("/"),
             gray("filter"),
+            key("v"),
+            gray("board"),
             key("tab"),
             gray("host"),
             key("q"),
@@ -2156,6 +2158,17 @@ mod search_tests {
             .find(|line| line.contains("o_o"))
             .expect("cat eyes");
         assert!(eye.starts_with(&" ".repeat(34)));
+    }
+
+    #[test]
+    fn list_footer_shows_view_toggle_shortcut() {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.agents = vec![super::tests::test_agent("card")];
+        let app = App::new(vec![runtime], true);
+        let (lines, _) = render(&app, 100, 30);
+
+        let footer = lines.last().expect("footer");
+        assert!(footer.contains("v") && footer.contains("board"));
     }
 
     #[test]

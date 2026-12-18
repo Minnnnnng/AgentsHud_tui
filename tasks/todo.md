@@ -200,3 +200,15 @@
 - The `Agents` title and host names share the same one-space left margin.
 - Status counters are laid out to the exact terminal width on the first line.
 - Verified with `gofmt -l .`, `go test ./internal/ui -count=1`, `go test ./...`, `go vet ./...`, and `git diff --check`.
+
+# List mode view-toggle footer hint
+
+- [x] Show the existing `v` view-toggle shortcut in the normal list-mode footer.
+- [x] Add a regression test asserting `v board` appears in the list footer.
+- [x] Run formatting, clippy, tests, and release build.
+
+## Review
+
+- The normal list-mode footer now includes `v board` alongside navigation, filter, host, and quit shortcuts.
+- Added `list_footer_shows_view_toggle_shortcut` as a regression test.
+- Verified with `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `cargo build --release`.
