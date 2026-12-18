@@ -24,10 +24,142 @@ struct BoardLaneData<'a> {
     projects: Vec<BoardProject<'a>>,
 }
 
+#[derive(Clone, Copy)]
+struct SelectionSpan {
+    start: usize,
+    end: usize,
+    context_start: usize,
+}
+
 struct BoardColumnRender {
     width: usize,
-    lines: Vec<String>,
-    selected_line: Option<usize>,
+    header_lines: [String; 2],
+    body_lines: Vec<String>,
+    card_spans: Vec<(usize, usize)>,
+    selected_span: Option<SelectionSpan>,
+    count: usize,
+    expanded: bool,
+    active: bool,
+    lane: BoardLane,
+}
+
+fn adjust_scroll(
+    prev_scroll: usize,
+    span: Option<SelectionSpan>,
+    total: usize,
+    window: usize,
+) -> usize {
+    if window == 0 || total <= window {
+        return 0;
+    }
+    let max_scroll = total.saturating_sub(window);
+    let mut scroll = prev_scroll.min(max_scroll);
+    if let Some(sp) = span {
+        let target_start = if sp.end.saturating_sub(sp.context_start) <= window {
+            sp.context_start
+        } else {
+            sp.start
+        };
+        if target_start < scroll {
+            scroll = target_start;
+        }
+        if sp.end > scroll + window {
+            scroll = sp.end.saturating_sub(window);
+        }
+        scroll = scroll.min(max_scroll);
+    }
+    scroll
+}
+
+fn format_overflow_indicator(up: bool, count: usize, width: usize, compact: bool) -> String {
+    let arrow = if up { "↑" } else { "↓" };
+    let text = if count == 0 {
+        if compact || width < 14 {
+            format!(" {}", arrow)
+        } else {
+            format!(" {} more", arrow)
+        }
+    } else if compact || width < 14 {
+        format!(" {} {}", arrow, count)
+    } else {
+        format!(" {} {} more", arrow, count)
+    };
+    truncate_line(&styled(&text, "\x1b[38;5;245m"), width)
+}
+
+fn slice_viewport(
+    body_lines: &[String],
+    card_spans: &[(usize, usize)],
+    prev_scroll: usize,
+    span: Option<SelectionSpan>,
+    available: usize,
+    width: usize,
+    compact_indicator: bool,
+) -> (Vec<String>, usize, bool) {
+    let total = body_lines.len();
+    if available == 0 {
+        return (Vec::new(), 0, total > 0);
+    }
+    if total <= available {
+        let visible = body_lines
+            .iter()
+            .map(|line| truncate_line(line, width))
+            .collect();
+        return (visible, 0, false);
+    }
+    if available <= 3 {
+        let scroll = adjust_scroll(prev_scroll, span, total, available);
+        let visible = body_lines
+            .iter()
+            .skip(scroll)
+            .take(available)
+            .map(|line| truncate_line(line, width))
+            .collect();
+        return (visible, scroll, true);
+    }
+
+    let mut scroll = adjust_scroll(prev_scroll, span, total, available.saturating_sub(1));
+    let mut top_ind = usize::from(scroll > 0);
+    let mut window = available.saturating_sub(top_ind);
+    let mut bottom_ind = usize::from(scroll + window < total);
+    window = available.saturating_sub(top_ind + bottom_ind);
+
+    scroll = adjust_scroll(scroll, span, total, window);
+    top_ind = usize::from(scroll > 0);
+    let rem = available.saturating_sub(top_ind);
+    bottom_ind = usize::from(scroll + rem < total);
+    window = available.saturating_sub(top_ind + bottom_ind);
+    scroll = adjust_scroll(scroll, span, total, window);
+
+    let mut out = Vec::with_capacity(available);
+    if top_ind > 0 {
+        let above_cards = card_spans
+            .iter()
+            .filter(|&&(start, _)| start < scroll)
+            .count();
+        out.push(format_overflow_indicator(
+            true,
+            above_cards,
+            width,
+            compact_indicator,
+        ));
+    }
+    for line in body_lines.iter().skip(scroll).take(window) {
+        out.push(truncate_line(line, width));
+    }
+    if bottom_ind > 0 {
+        let below_cards = card_spans
+            .iter()
+            .filter(|&&(_, end)| end > scroll + window)
+            .count();
+        out.push(format_overflow_indicator(
+            false,
+            below_cards,
+            width,
+            compact_indicator,
+        ));
+    }
+    (out, scroll, true)
 }
 
 fn board_lanes<'a>(agents: &'a [Agent]) -> Vec<BoardLaneData<'a>> {
@@ -104,14 +236,29 @@ fn board_lane_color(lane: BoardLane) -> &'static str {
     }
 }
 
-fn board_lane_header(app: &App, lane: BoardLane, count: usize, expanded: bool) -> String {
+fn board_lane_header(
+    app: &App,
+    lane: BoardLane,
+    count: usize,
+    expanded: bool,
+    width: usize,
+    badge: Option<&str>,
+) -> String {
     let icon = board_lane_icon(app, lane);
     let text = if expanded {
         format!("{} {} ({})", icon, board_lane_label(lane), count)
     } else {
         format!("{} ({})", icon, count)
     };
-    format!(" {}", styled(&text, board_lane_color(lane)))
+    let left = format!(" {}", styled(&text, board_lane_color(lane)));
+    match (expanded, badge) {
+        (true, Some(badge)) => two_column(
+            &left,
+            &styled(badge, "\x1b[38;5;245m"),
+            width.saturating_sub(1),
+        ),
+        _ => left,
+    }
 }
 
 fn board_lane_separator(lane: BoardLane, active: bool, expanded: bool, width: usize) -> String {
@@ -256,6 +403,27 @@ fn board_card(app: &App, agent: &Agent, selected: bool, card_width: usize) -> Ve
     ]
 }
 
+fn board_compact_card(app: &App, agent: &Agent, selected: bool, card_width: usize) -> String {
+    let inner_width = card_width.saturating_sub(2).max(8);
+    let prefix = if selected { "▸" } else { " " };
+    let marker = board_state_marker(app, agent);
+    let marker_w = visible_width(&marker);
+    let title_budget = inner_width.saturating_sub(marker_w + 3).max(4);
+    let label = format!(
+        "{} {} · {}",
+        prefix,
+        display_agent(&agent.agent),
+        agent.title
+    );
+    let left = truncate_title(&label, title_budget);
+    let row = two_column(&left, &marker, inner_width);
+    if selected {
+        format!(" {}", styled(&row, "\x1b[1;38;5;39m"))
+    } else {
+        format!(" {}", row)
+    }
+}
+
 fn board_column(
     app: &App,
     lane_data: &BoardLaneData<'_>,
@@ -263,6 +431,7 @@ fn board_column(
     active: bool,
     expanded: bool,
     card_width: usize,
+    compact_cards: bool,
 ) -> BoardColumnRender {
     let width = if expanded {
         card_width
@@ -275,47 +444,83 @@ fn board_column(
         .map(|project| project.agents.len())
         .sum();
 
-    let mut lines = vec![
-        board_lane_header(app, lane_data.lane, count, expanded),
+    let header_lines = [
+        board_lane_header(app, lane_data.lane, count, expanded, width, None),
         board_lane_separator(lane_data.lane, active, expanded, width),
     ];
-    let mut selected_line = None;
+    let mut body_lines = Vec::new();
+    let mut card_spans = Vec::new();
+    let mut selected_span = None;
 
     if expanded {
-        for project in &lane_data.projects {
-            lines.push(String::new());
-            lines.push(board_project_header(
+        for (project_idx, project) in lane_data.projects.iter().enumerate() {
+            let group_start = body_lines.len();
+            if !compact_cards {
+                body_lines.push(String::new());
+            }
+            let header_start = body_lines.len();
+            body_lines.push(board_project_header(
                 app,
                 &project.project,
                 project.remote,
                 width,
             ));
-            for agent in &project.agents {
+            for (idx, agent) in project.agents.iter().enumerate() {
                 let selected = selected_agent
                     .map(|selected| selected.id == agent.id)
                     .unwrap_or(false);
-                if selected {
-                    selected_line = Some(lines.len());
+                let start = body_lines.len();
+                if compact_cards {
+                    body_lines.push(board_compact_card(app, agent, selected, card_width));
+                } else {
+                    body_lines.extend(board_card(app, agent, selected, card_width));
                 }
-                lines.extend(board_card(app, agent, selected, card_width));
+                let end = body_lines.len();
+                card_spans.push((start, end));
+                if selected {
+                    let context_start = if idx == 0 {
+                        if project_idx == 0 {
+                            group_start
+                        } else {
+                            header_start
+                        }
+                    } else {
+                        start
+                    };
+                    selected_span = Some(SelectionSpan {
+                        start,
+                        end,
+                        context_start,
+                    });
+                }
             }
-            lines.push(board_project_footer(
-                app,
-                &project.branch,
-                project.changes,
-                width,
-            ));
+            if !compact_cards {
+                body_lines.push(board_project_footer(
+                    app,
+                    &project.branch,
+                    project.changes,
+                    width,
+                ));
+            }
         }
         if count == 0 {
-            lines.push(String::new());
-            lines.push(format!(" {}", styled("No agents", "\x1b[38;5;245m")));
+            if !compact_cards {
+                body_lines.push(String::new());
+            }
+            body_lines.push(format!(" {}", styled("No agents", "\x1b[38;5;245m")));
         }
     }
 
     BoardColumnRender {
         width,
-        lines,
-        selected_line,
+        header_lines,
+        body_lines,
+        card_spans,
+        selected_span,
+        count,
+        expanded,
+        active,
+        lane: lane_data.lane,
     }
 }
 
@@ -392,6 +597,15 @@ fn expanded_board_lanes(
 }
 
 fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
+    let width = width.max(20);
+    let height = height.max(6);
+    let compact_search = app.search_active() && height <= 7;
+    let mut header = header_lines_with_options(app, width, compact_search, None);
+    let footer = footer_lines(app);
+    let pinned_lane_rows = 2;
+    let available = height.saturating_sub(header.len() + pinned_lane_rows + footer.len());
+    let compact_cards = available < 6;
+
     let agents = app.visible_agents();
     let lanes = board_lanes(&agents);
     let selected_agent = app.selected_agent();
@@ -401,6 +615,8 @@ fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) 
 
     let mut columns = Vec::new();
     let mut selected_line = None;
+    let mut scrolls = app.board_scrolls.get();
+
     for lane_data in &lanes {
         let expanded = expanded_lanes.contains(&lane_data.lane);
         let active = lane_data.lane == app.board_lane;
@@ -409,55 +625,87 @@ fn render_board(app: &App, width: usize, height: usize) -> (Vec<String>, usize) 
         } else {
             None
         };
-        let column = board_column(
+        let mut column = board_column(
             app,
             lane_data,
             selected_in_lane,
             active,
             expanded,
             card_width,
+            compact_cards,
         );
-        if column.selected_line.is_some() {
-            selected_line = column.selected_line;
+        if column.selected_span.is_some() {
+            selected_line = column.selected_span.map(|span| span.start);
         }
+        let lane_idx = column.lane.index();
+        let (visible_col, new_scroll, overflowed) = if column.expanded {
+            slice_viewport(
+                &column.body_lines,
+                &column.card_spans,
+                scrolls[lane_idx],
+                column.selected_span,
+                available,
+                column.width,
+                true,
+            )
+        } else {
+            (Vec::new(), 0, false)
+        };
+        scrolls[lane_idx] = new_scroll;
+
+        if available <= 3 && overflowed && column.expanded {
+            let badge = if column.active && column.count > 0 {
+                let pos = app.selected.min(column.count.saturating_sub(1)) + 1;
+                Some(format!("{}/{}", pos, column.count))
+            } else if column.count > 0 {
+                Some(format!("+{}", column.count))
+            } else {
+                None
+            };
+            if let Some(badge) = badge {
+                column.header_lines[0] = board_lane_header(
+                    app,
+                    column.lane,
+                    column.count,
+                    column.expanded,
+                    column.width,
+                    Some(&badge),
+                );
+            }
+        }
+
+        column.body_lines = visible_col;
         columns.push(column);
     }
+    app.board_scrolls.set(scrolls);
 
-    let max_rows = columns
-        .iter()
-        .map(|column| column.lines.len())
-        .max()
-        .unwrap_or(0);
-    let mut body = Vec::with_capacity(max_rows);
-    for row in 0..max_rows {
+    let mut pinned_rows = Vec::with_capacity(pinned_lane_rows + available);
+    for row in 0..pinned_lane_rows {
         let mut line = String::new();
         for (idx, column) in columns.iter().enumerate() {
             if idx > 0 {
                 line.push_str(&" ".repeat(BOARD_COLUMN_GAP));
             }
-            if let Some(content) = column.lines.get(row) {
+            line.push_str(&pad_to_width(&column.header_lines[row], column.width));
+        }
+        pinned_rows.push(truncate_line(&line, width));
+    }
+    for row in 0..available {
+        let mut line = String::new();
+        for (idx, column) in columns.iter().enumerate() {
+            if idx > 0 {
+                line.push_str(&" ".repeat(BOARD_COLUMN_GAP));
+            }
+            if let Some(content) = column.body_lines.get(row) {
                 line.push_str(&pad_to_width(content, column.width));
             } else {
                 line.push_str(&" ".repeat(column.width));
             }
         }
-        body.push(line);
+        pinned_rows.push(truncate_line(&line, width));
     }
 
-    let mut header = header_lines(app, width);
-    let footer = footer_lines(app);
-    let available = height.saturating_sub(header.len() + footer.len());
-    let start = match selected_line {
-        Some(selected) if available > 0 && selected >= available => selected + 1 - available,
-        _ => 0,
-    };
-    let visible_body = body
-        .iter()
-        .skip(start)
-        .take(available)
-        .map(|line| truncate_line(line, width))
-        .collect::<Vec<_>>();
-    header.extend(visible_body);
+    header.extend(pinned_rows);
     while header.len() + footer.len() < height {
         header.push(String::new());
     }
@@ -475,9 +723,16 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
 
     let width = width.max(20);
     let height = height.max(6);
+    let compact_search = app.search_active() && height <= 7;
+    let base_header = header_lines_with_options(app, width, compact_search, None);
+    let footer = footer_lines(app);
+    let available = height.saturating_sub(base_header.len() + footer.len());
+    let compact_cards = available < 6;
+
     let selected_agent = app.selected_agent();
     let mut body = Vec::new();
-    let mut selected_line = None;
+    let mut card_spans = Vec::new();
+    let mut selected_span = None;
 
     let hosts = app.hosts.iter().filter(|runtime| {
         app.host_tab < 0
@@ -502,6 +757,7 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
             {
                 continue;
             }
+            let host_start = body.len();
             if show_header {
                 body.push(host_header(app, runtime, width));
             }
@@ -524,21 +780,44 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
                 continue;
             }
 
-            for session in group_sessions(&agents) {
+            for (session_idx, session) in group_sessions(&agents).into_iter().enumerate() {
+                let session_start = body.len();
                 body.push(format!(" {}", styled(&session.label, "\x1b[38;5;245m")));
-                for project in session.projects {
+                for (project_idx, project) in session.projects.into_iter().enumerate() {
+                    let project_start = body.len();
                     body.push(format!(
                         " {} {}",
                         styled(project_icon(app), "\x1b[38;5;220m"),
                         project_line(&project)
                     ));
-                    for agent in project.agents {
+                    for (agent_idx, agent) in project.agents.into_iter().enumerate() {
                         let start = body.len();
-                        render_agent_card(app, agent, &selected_agent, width, &mut body);
+                        if compact_cards {
+                            render_compact_list_card(app, agent, &selected_agent, width, &mut body);
+                        } else {
+                            render_agent_card(app, agent, &selected_agent, width, &mut body);
+                        }
+                        let end = body.len();
+                        card_spans.push((start, end));
                         if Some(agent.id.as_str())
                             == selected_agent.as_ref().map(|agent| agent.id.as_str())
                         {
-                            selected_line = Some(start);
+                            let context_start = if agent_idx == 0 {
+                                if project_idx == 0 && session_idx == 0 && show_header {
+                                    host_start
+                                } else if project_idx == 0 {
+                                    session_start
+                                } else {
+                                    project_start
+                                }
+                            } else {
+                                start
+                            };
+                            selected_span = Some(SelectionSpan {
+                                start,
+                                end,
+                                context_start,
+                            });
                         }
                     }
                 }
@@ -546,19 +825,30 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
         }
     }
 
-    let mut header = header_lines(app, width);
-    let footer = footer_lines(app);
-    let available = height.saturating_sub(header.len() + footer.len());
-    let start = match selected_line {
-        Some(selected) if available > 0 && selected >= available => selected + 1 - available,
-        _ => 0,
+    let (visible_body, new_scroll, overflowed) = slice_viewport(
+        &body,
+        &card_spans,
+        app.list_scroll.get(),
+        selected_span,
+        available,
+        width,
+        false,
+    );
+    app.list_scroll.set(new_scroll);
+
+    let total_agents = app.active_agents().len();
+    let position_badge = if available <= 3 && overflowed && total_agents > 0 {
+        let pos = app.selected.min(total_agents.saturating_sub(1)) + 1;
+        Some(format!("{}/{}", pos, total_agents))
+    } else {
+        None
     };
-    let visible_body = body
-        .iter()
-        .skip(start)
-        .take(available)
-        .map(|line| truncate_line(line, width))
-        .collect::<Vec<_>>();
+
+    let mut header = if position_badge.is_some() {
+        header_lines_with_options(app, width, compact_search, position_badge.as_deref())
+    } else {
+        base_header
+    };
     header.extend(visible_body);
     while header.len() + footer.len() < height {
         header.push(String::new());
@@ -567,7 +857,7 @@ pub fn render(app: &App, width: usize, height: usize) -> (Vec<String>, usize) {
         header.push(truncate_line(&line, width));
     }
     header.truncate(height);
-    (header, selected_line.unwrap_or(0))
+    (header, selected_span.map(|span| span.start).unwrap_or(0))
 }
 
 fn push_search_empty_cat(body: &mut Vec<String>, app: &App, width: usize) {
@@ -611,7 +901,12 @@ fn push_centered_text(body: &mut Vec<String>, text: &str, width: usize) {
     body.push(format!("{}{}", padding, text));
 }
 
-fn header_lines(app: &App, width: usize) -> Vec<String> {
+fn header_lines_with_options(
+    app: &App,
+    width: usize,
+    compact_search: bool,
+    position_badge: Option<&str>,
+) -> Vec<String> {
     let blocked = app
         .hosts
         .iter()
@@ -661,7 +956,14 @@ fn header_lines(app: &App, width: usize) -> Vec<String> {
         if app.icons { "\u{f06a9}" } else { "*" },
         styled("AgentsHUD", "\x1b[1m")
     );
-    let right = counters.join("  ");
+    let right = match position_badge {
+        Some(badge) => format!(
+            "{}  {}",
+            counters.join("  "),
+            styled(badge, "\x1b[38;5;245m")
+        ),
+        None => counters.join("  "),
+    };
     let first = two_column(&left, &right, width.saturating_sub(1));
     let mut lines = vec![first];
 
@@ -669,9 +971,39 @@ fn header_lines(app: &App, width: usize) -> Vec<String> {
         lines.push(format!(" {}", tabs_line(app)));
     }
     if app.search_active() {
-        lines.extend(search_box_lines(app, width));
+        if compact_search {
+            lines.push(compact_search_line(app, width));
+        } else {
+            lines.extend(search_box_lines(app, width));
+        }
     }
     lines
+}
+
+fn compact_search_line(app: &App, width: usize) -> String {
+    let input_focused = app.search_input_focused();
+    let border = if input_focused {
+        "\x1b[38;5;39m\x1b[1m"
+    } else {
+        "\x1b[38;5;245m"
+    };
+    let magnify = if app.icons { "\u{f0349}" } else { "/" };
+    let cursor = if input_focused {
+        styled("▏", border)
+    } else {
+        String::new()
+    };
+    let query_width = width
+        .saturating_sub(visible_width(magnify) + 4 + usize::from(input_focused))
+        .max(1);
+    let query = truncate_title(&app.query, query_width);
+    let line = format!(
+        " {} {}{}",
+        styled(magnify, border),
+        styled(&query, border),
+        cursor
+    );
+    truncate_line(&line, width)
 }
 
 fn search_box_lines(app: &App, width: usize) -> Vec<String> {
@@ -954,6 +1286,32 @@ fn project_line(project: &ProjectGroup<'_>) -> String {
             styled("clean", "\x1b[38;5;42m")
         };
         format!("{} · {} · {}", name, branch, status)
+    }
+}
+
+fn render_compact_list_card(
+    app: &App,
+    agent: &Agent,
+    selected: &Option<Agent>,
+    width: usize,
+    body: &mut Vec<String>,
+) {
+    let is_selected = Some(agent.id.as_str()) == selected.as_ref().map(|agent| agent.id.as_str());
+    let inner_width = width.saturating_sub(3).max(10);
+    let prefix = if is_selected { "▸" } else { " " };
+    let marker = board_state_marker(app, agent);
+    let marker_w = visible_width(&marker);
+    let name = display_agent(&agent.agent);
+    let left_budget = inner_width.saturating_sub(marker_w + 2).max(6);
+    let left = truncate_title(
+        &format!("{} {} · {}", prefix, name, agent.title),
+        left_budget,
+    );
+    let row = two_column(&left, &marker, inner_width);
+    if is_selected {
+        body.push(format!(" {}", styled(&row, "\x1b[1;38;5;39m")));
+    } else {
+        body.push(format!(" {}", row));
     }
 }
 
@@ -1511,7 +1869,7 @@ mod border_tests {
     use crate::app::HostRuntime;
     use crate::domain::Host;
 
-    fn strip_ansi(line: &str) -> String {
+    pub(super) fn strip_ansi(line: &str) -> String {
         let mut out = String::new();
         let mut in_escape = false;
         for ch in line.chars() {
@@ -2507,5 +2865,207 @@ mod agent_icon_tests {
             .expect("agent card");
         assert!(card_line.contains("Idle"));
         assert!(!card_line.contains(FALLBACK_AGENT_ICON));
+    }
+}
+
+#[cfg(test)]
+mod vertical_overflow_tests {
+    use super::*;
+    use crate::app::{App, HostRuntime, Key, ViewMode};
+    use crate::domain::{Agent, AgentState, Host};
+
+    fn make_agent(id: &str, title: &str, state: AgentState) -> Agent {
+        let mut agent = tests::test_agent(title);
+        agent.id = id.to_string();
+        agent.state = state;
+        agent
+    }
+
+    fn list_app(count: usize) -> App {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        runtime.agents = (1..=count)
+            .map(|idx| {
+                make_agent(
+                    &format!("a{}", idx),
+                    &format!("Agent task {}", idx),
+                    AgentState::Working,
+                )
+            })
+            .collect();
+        App::new(vec![runtime], false)
+    }
+
+    fn board_app(working: usize, done: usize) -> App {
+        let mut runtime = HostRuntime::new(Host::local("laptop"));
+        runtime.loaded = true;
+        for idx in 1..=working {
+            runtime.agents.push(make_agent(
+                &format!("w{}", idx),
+                &format!("Work {}", idx),
+                AgentState::Working,
+            ));
+        }
+        for idx in 1..=done {
+            runtime.agents.push(make_agent(
+                &format!("d{}", idx),
+                &format!("Done {}", idx),
+                AgentState::Done,
+            ));
+        }
+        let mut app = App::new(vec![runtime], false);
+        app.view_mode = ViewMode::Board;
+        app.board_lane = BoardLane::Working;
+        app
+    }
+
+    fn plain_lines(lines: &[String]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| super::border_tests::strip_ansi(l))
+            .collect()
+    }
+
+    #[test]
+    fn list_overflow_keeps_full_selected_card_visible_and_shows_indicators() {
+        let mut app = list_app(8);
+        app.selected = 3;
+        let (lines, _) = render(&app, 100, 16);
+        let plain = plain_lines(&lines);
+        let joined = plain.join("\n");
+
+        assert!(
+            joined.contains("Agent task 4"),
+            "selected title missing: {joined}"
+        );
+        assert!(
+            joined.contains("↓ 4 more"),
+            "bottom overflow indicator should count hidden cards: {joined}"
+        );
+
+        let title_idx = plain
+            .iter()
+            .position(|l| l.contains("Agent task 4"))
+            .expect("selected title row");
+        assert!(
+            plain[title_idx + 1].contains('╰'),
+            "bottom border of selected card was clipped: {:?}",
+            &plain[title_idx..]
+        );
+
+        // Moving up one card keeps smooth scroll without snapping to top
+        app.handle_key(Key::Up, "");
+        let (lines_up, _) = render(&app, 100, 16);
+        let joined_up = plain_lines(&lines_up);
+        assert!(joined_up.iter().any(|l| l.contains("Agent task 3")));
+    }
+
+    #[test]
+    fn board_overflow_keeps_lane_headers_pinned_and_scrolls_columns_independently() {
+        let mut app = board_app(6, 6);
+        app.selected = 4;
+        let (lines, _) = render(&app, 126, 18);
+        let plain = plain_lines(&lines);
+
+        assert!(plain[1].contains("Working (6)"));
+        assert!(plain[1].contains("Done (6)"));
+        assert!(plain[2].contains("===="));
+
+        let joined = plain.join("\n");
+        assert!(
+            joined.contains("Work 5"),
+            "selected board card missing: {joined}"
+        );
+        assert!(
+            joined.contains("Done 1"),
+            "inactive Done column should stay at top: {joined}"
+        );
+        assert!(
+            joined.contains("↑ 3"),
+            "active lane should count hidden cards above: {joined}"
+        );
+        assert!(
+            joined.contains("↓ 1"),
+            "active lane should count hidden cards below: {joined}"
+        );
+        assert!(
+            joined.contains("↓ 4"),
+            "inactive Done column should count hidden cards below: {joined}"
+        );
+
+        // Scrolling back to the first card resets scroll to 0 with no top indicator
+        app.selected = 0;
+        let (top_lines, _) = render(&app, 126, 18);
+        let top_joined = plain_lines(&top_lines).join("\n");
+        assert!(
+            !top_joined.contains("↑"),
+            "scrolling back to top card should not show top indicator: {top_joined}"
+        );
+    }
+
+    #[test]
+    fn list_and_board_switch_to_compact_single_line_cards_at_extreme_height() {
+        let mut app = list_app(6);
+        app.selected = 3;
+        let (list_lines, _) = render(&app, 100, 8);
+        let list_plain = plain_lines(&list_lines);
+        let list_joined = list_plain.join("\n");
+        assert!(
+            list_joined.contains("▸ codex · Agent task 4"),
+            "compact list card missing: {list_joined}"
+        );
+        assert!(
+            !list_joined.contains("╭"),
+            "compact mode should not draw 4-line boxes: {list_joined}"
+        );
+        assert!(list_plain.last().unwrap().contains("quit"));
+
+        let mut b_app = board_app(6, 2);
+        b_app.selected = 2;
+        let (board_lines, _) = render(&b_app, 126, 8);
+        let board_plain = plain_lines(&board_lines);
+        let board_joined = board_plain.join("\n");
+        assert!(
+            board_joined.contains("▸ codex · Work 3"),
+            "compact board card missing: {board_joined}"
+        );
+        assert!(
+            !board_joined.contains("╭"),
+            "compact board mode should not draw 5-line boxes: {board_joined}"
+        );
+        assert!(board_plain.last().unwrap().contains("quit"));
+    }
+
+    #[test]
+    fn ultra_tight_height_uses_position_badge_and_compact_search() {
+        let mut app = list_app(6);
+        app.selected = 3;
+        let (lines, _) = render(&app, 100, 6);
+        let plain = plain_lines(&lines);
+        assert!(
+            plain[0].contains("4/6"),
+            "ultra-tight list should show position badge: {:?}",
+            plain
+        );
+        assert!(!plain[2..5]
+            .iter()
+            .any(|l| l.contains("↑") || l.contains("↓")));
+
+        // Compact search at height = 6
+        app.handle_key(Key::EnterFilter, "");
+        app.handle_key(Key::Text, "Agent");
+        let (search_lines, _) = render(&app, 100, 6);
+        let search_plain = plain_lines(&search_lines);
+        assert_eq!(search_plain.len(), 6);
+        assert!(
+            search_plain[2].contains("/ Agent"),
+            "compact search line missing: {:?}",
+            search_plain
+        );
+        assert!(
+            search_plain[5].contains("host"),
+            "footer must stay on last line: {:?}",
+            search_plain
+        );
     }
 }

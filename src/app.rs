@@ -1,4 +1,5 @@
 use crate::domain::{Agent, AgentState, Host, HostStatus};
+use std::cell::Cell;
 use std::collections::{hash_map::RandomState, BTreeMap};
 use std::hash::{BuildHasher, Hasher};
 use std::time::Instant;
@@ -134,6 +135,8 @@ pub struct App {
     pub host_tab: isize,
     pub view_mode: ViewMode,
     pub board_lane: BoardLane,
+    pub list_scroll: Cell<usize>,
+    pub board_scrolls: Cell<[usize; BoardLane::COUNT]>,
     pub icons: bool,
     pub agent_icons: BTreeMap<String, Option<String>>,
     pub notice: Option<String>,
@@ -167,6 +170,8 @@ impl App {
             host_tab: -1,
             view_mode,
             board_lane: BoardLane::Working,
+            list_scroll: Cell::new(0),
+            board_scrolls: Cell::new([0; BoardLane::COUNT]),
             icons,
             agent_icons,
             notice: None,
@@ -235,12 +240,24 @@ impl App {
         self.active_agents().into_iter().nth(self.selected)
     }
 
+    pub fn reset_scroll(&self) {
+        self.list_scroll.set(0);
+        self.board_scrolls.set([0; BoardLane::COUNT]);
+    }
+
+    pub fn reset_board_lane_scroll(&self, lane: BoardLane) {
+        let mut scrolls = self.board_scrolls.get();
+        scrolls[lane.index()] = 0;
+        self.board_scrolls.set(scrolls);
+    }
+
     pub fn toggle_view_mode(&mut self) {
         self.view_mode = match self.view_mode {
             ViewMode::List => ViewMode::Board,
             ViewMode::Board => ViewMode::List,
         };
         self.selected = 0;
+        self.reset_scroll();
         self.dirty = true;
     }
 
@@ -250,6 +267,7 @@ impl App {
             (current + direction).rem_euclid(BoardLane::COUNT as isize) as usize,
         );
         self.selected = 0;
+        self.reset_board_lane_scroll(self.board_lane);
         self.dirty = true;
     }
 
@@ -331,6 +349,7 @@ impl App {
                 if let Some((idx, _)) = self.query.char_indices().last() {
                     self.query.truncate(idx);
                     self.selected = 0;
+                    self.reset_scroll();
                     self.dirty = true;
                 }
             }
@@ -338,6 +357,7 @@ impl App {
                 if !self.query.is_empty() {
                     self.query.clear();
                     self.selected = 0;
+                    self.reset_scroll();
                     self.dirty = true;
                 }
             }
@@ -361,6 +381,7 @@ impl App {
                 if !text.is_empty() {
                     self.query.push_str(text);
                     self.selected = 0;
+                    self.reset_scroll();
                     self.dirty = true;
                 }
             }
@@ -449,6 +470,7 @@ impl App {
                 if !self.query.is_empty() {
                     self.query.clear();
                     self.selected = 0;
+                    self.reset_scroll();
                     self.dirty = true;
                 }
             }
@@ -501,6 +523,7 @@ impl App {
         }
         self.search_focus = Some(SearchFocus::Results);
         self.selected = 0;
+        self.reset_scroll();
         self.dirty = true;
     }
 
@@ -508,6 +531,7 @@ impl App {
         self.search_focus = None;
         self.query.clear();
         self.selected = 0;
+        self.reset_scroll();
         self.dirty = true;
     }
 
@@ -528,6 +552,7 @@ impl App {
             }
         }
         self.selected = 0;
+        self.reset_scroll();
         if self.host_tab != prev_tab || self.selected != prev_selected {
             self.dirty = true;
         }
